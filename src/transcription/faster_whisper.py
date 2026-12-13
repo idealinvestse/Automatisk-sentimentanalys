@@ -101,6 +101,7 @@ class FasterWhisperTranscriber:
         initial_prompt: str | None = None,
         preprocess: bool = False,
         preprocess_mode: str | None = None,
+        diarization_backend: str | None = None,
         on_chunk_progress: Callable[[int, int], None] | None = None,
         condition_on_previous_text: bool | None = None,
     ) -> Transcript:
@@ -428,7 +429,14 @@ class FasterWhisperTranscriber:
                 warnings=warnings,
             )
 
-            return add_diarization(transcript, audio_path, diarize, num_speakers)
+            return add_diarization(
+                transcript,
+                audio_path,
+                diarize,
+                num_speakers,
+                diarization_backend=diarization_backend,
+                device=self.device,
+            )
 
         except _SkipChunked:
             # Fallback path already built segs
@@ -443,7 +451,14 @@ class FasterWhisperTranscriber:
                 revision=revision,
                 warnings=warnings,
             )
-            return add_diarization(transcript, audio_path, diarize, num_speakers)
+            return add_diarization(
+                transcript,
+                audio_path,
+                diarize,
+                num_speakers,
+                diarization_backend=diarization_backend,
+                device=self.device,
+            )
 
         except Exception as e:
             if not isinstance(e, TranscriptionError):

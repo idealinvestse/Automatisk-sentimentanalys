@@ -88,6 +88,7 @@ class TransformersTranscriber:
         initial_prompt: str | None = None,
         preprocess: bool = False,
         preprocess_mode: str | None = None,
+        diarization_backend: str | None = None,
     ) -> Transcript:
         """Transcribe audio file using Hugging Face Transformers."""
         t0 = time.time()
@@ -217,7 +218,14 @@ class TransformersTranscriber:
                 revision=revision,
             )
 
-            return add_diarization(transcript, audio_path, diarize, num_speakers)
+            return add_diarization(
+                transcript,
+                audio_path,
+                diarize,
+                num_speakers,
+                diarization_backend=diarization_backend,
+                device=self.device,
+            )
 
         except Exception as e:
             if not isinstance(e, TranscriptionError):

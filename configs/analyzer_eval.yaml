@@ -2,6 +2,7 @@
 # Primary metrics: macro F1 (intent), accuracy + macro F1 (sentiment)
 
 sentiment:
+  train_file: data/callcenter_train.csv
   testset: data/callcenter_val.csv
   min_accuracy: 0.70
   min_macro_f1: 0.68

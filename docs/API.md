@@ -139,7 +139,7 @@ Transcription endpoints accept `provider`, `cloud_fallback_local`, `diarize`, an
 - `POST /analyze_pipeline` — full `CallAnalysisPipeline` on pre-transcribed segments  
   Response `results` includes Fas 4 fields: `agent_performance`, `qa` / `compliance_qa`, `agent_assessment`, `customer_metrics`, `alerts`, etc.
 
-- `POST /analyze_pipeline/partial` — incremental local analysis on growing segment lists (`previous_results`, `reconcile`). Same `PipelineResponse` shape as `/analyze_pipeline`.
+- `POST /analyze_pipeline/partial` - send **only new turns** and pass the previous response's `results` as `previous_results`. Start each call with empty history. The response uses the same `PipelineResponse` as `/analyze_pipeline`. Interim `segments` and roles describe the latest window. Accumulated `results.partial_segments` contains transcript data subject to the profile's redaction policy and must be treated as sensitive. With `reconcile=true` the pipeline reruns redaction and analysis over all turns. If `results.partial.incomplete` is true, the final assessment was skipped. Resubmit the complete conversation with no previous state. Profile and customer checks do not authenticate client-supplied history.
 
 - `POST /analyze_pipeline/compare` — run the same segments through up to 3 LLM models (A/B comparison)  
   Request: `segments`, `models` (max 3 slugs), optional `cost_budget_usd`.  
@@ -442,10 +442,11 @@ print(r.json()["results"])
 
 | HTTP | `error_code` | Meaning |
 |------|----------------|---------|
+| 400 | `validation_error` | Client input rejected before handler (e.g. Idempotency-Key length, upload format) |
 | 401 | `unauthorized` | Missing/invalid `X-API-Key` |
 | 409 | `conflict` | Job already cancelled / already finished |
 | 413 | `payload_too_large` | Upload exceeded `API_MAX_UPLOAD_SIZE_MB` |
-| 422 | `validation_error` | Pydantic validation or `ConfigurationError` |
+| 422 | `validation_error` / `configuration_error` | Pydantic validation, missing `API_MEDIA_ROOT`, or `ConfigurationError` |
 | 429 | `rate_limit_exceeded` | `API_RATE_LIMIT_RPM` exceeded |
 | 500 | `internal_error` / domain codes | Sanitized `detail`; domain errors include e.g. `transcription_failed`, `analysis_failed` |
 | 502 | `llm_request_failed` | OpenRouter/Mistral failure |
@@ -457,7 +458,19 @@ All error JSON bodies include backward-compatible `detail` plus `request_id` (ma
 ## Testing
 
 ```bash
-make test-api   # full API suite + ≥90% coverage on src/api
+make test-api   # full API suite + ≥90% coverage on src/api (same file set as CI api-test)
 ```
 
 Coverage gates: CI `test` ≥ **80 %** on `src/`; `pyproject.toml` ≥ **85 %** on `src/`; `make test-api` / CI `api-test` ≥ **90 %** on `src/api`. See `docs/DEVELOPMENT.md` § Testing for the L0–L9 runbook.
+
+
+## Speaker attribution and QA
+
+A segment may have speaker UNKNOWN. speaker_confidence is raw assignment
+support, distinct from ASR confidence. role_sources and role_support describe
+how roles were inferred. Neither value is a calibrated probability.
+
+For QA and individual criteria, status can be passed, failed or not_evaluable.
+The latter has null passed and null score (overall_qa_score for the call).
+Coverage is the fraction of total criterion weight evaluated, from 0 to 1.
+Exclude null results from averages and pass rates. Keep genuine zero scores.

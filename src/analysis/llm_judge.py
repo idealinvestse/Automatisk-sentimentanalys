@@ -276,6 +276,8 @@ class LLMJudgeAnalyzer(Analyzer):
         # 1. Identify low-confidence segments
         low_conf_indices: list[int] = []
         for idx, (_seg, sent) in enumerate(zip(segments, sentiment_results, strict=False)):
+            if sent.get("fallback"):
+                continue
             _, conf = _get_sentiment_label_and_conf(sent)
             if conf < self.min_confidence:
                 low_conf_indices.append(idx)

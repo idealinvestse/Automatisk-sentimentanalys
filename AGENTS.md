@@ -90,3 +90,19 @@ See [SECURITY.md](SECURITY.md). Call center data is sensitive — never commit r
 2. Prefer extending the analyzer registry / API routers over one-off scripts.
 3. Add tests next to the change.
 4. Update `CHANGELOG.md` and `docs/ROADMAP.md` when behavior or maturity changes.
+
+## Learned User Preferences
+
+- Reply in Swedish; short replies like Ja / Fortsätt / Kör / Gör så / Done mean continue the offered next step without re-asking.
+- Never commit real call audio. Keep `samples/audio/**/*.wav` gitignored except the allowed smoke fixture; user required gitignore for WAV samples.
+- When the working tree is dirty, stage only the current task’s files — do not revert or “fix” unrelated changes.
+- Keep the Next.js webui typed API client/schema in lockstep with FastAPI; frontend/backend harmony is a recurring request.
+
+## Learned Workspace Facts
+
+- Write-root is `D:\git\Automatisk-sentimentanalys`. Older chats used a nested clone at `D:\git\Automatisk-sentimentanalys\Automatisk-sentimentanalys` — do not write there.
+- Operator ASR is local KBLab kb-whisper (`kb-whisper-large`, OOM fallback `kb-whisper-medium`). Do not default Groq/Deepgram for call audio. First-five host path is A (ASR smoke) → B (pipeline) → C (API/webui) in `docs/FIRST_FIVE_WAV_TEST.md`.
+- Swedish pack `sv_callcenter` lives in `samples/audio/sv/callcenter` (enabled in `samples/audio/manifest.yaml`). Sidecar `*.meta.yaml` may be committed; most WAVs are local-only (`smoke_sv_billing.wav` is the git-allowed exception).
+- Pilot policy: local ASR and `anonymize_before_llm` for callcenter; `scripts/verify_pilot_policy.py` is the lock check. LM Studio is local-dev, not a pilot default. Empty/unusable ASR must fail closed (`asr_empty_transcript` → 422); do not restore silent empty-transcript QA fallback.
+- Customer policy lives in `src/customers.py`: resolve from original filename; request may only narrow. Silent LLM (`requested_llm_enabled=None`) inherits customer allowlist or profile default; only explicit `False` forces off. `customers.mode` stays `disabled` until R04. Customer id is routing, not tenant auth (single operator API key).
+- GitHub Actions CI (`.github/workflows/ci.yml`) runs only on push to `main` or PR targeting `main`. A pushed feature branch has no CI until a PR exists.

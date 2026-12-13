@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Mask sensitive data in word metadata and redaction events. Preserve speaker support across serialization.
+- Unassigned speech stays UNKNOWN. QA now reports coverage and excludes unevaluable criteria from scoring and dashboard averages.
+- Add local paired diarization evaluation with fixed roles and explicit backend failure reporting.
+- Add opt-in local ONNX mono diarization candidate (`sherpa_onnx` with pinned pyannote-segmentation-3.0 MIT + 3D-Speaker CAM++ Apache-2.0 weights, SHA-256 verification and provenance manifest via `src/install/diarization_assets.py`), harden `pyannote` device normalization and error classification, and add GPU VRAM peak telemetry plus privacy-safe `audio diarize-probe` benchmark CLI (`heuristic` remains default until annotated ground-truth evaluation passes).
+- Add post-redaction `word_turns` (`word_turns_v1`) with word-level speaker/overlap attribution in `src/core/word_turns.py`, preserve original ASR segment boundaries for downstream routing thresholds, enable true `KBLab/kb-whisper-large` + `KBLab/wav2vec2-large-voxrex-swedish` alignment in `whisperx`, and extend `audio diarize-probe` with word-turn metrics.
+
+### Fixed
+- **Talarroller och samtalsförlopp** – oavgjorda talarroller markeras som okända. Neutrala omdömen ger noll polaritet och reservvärden räknas bort. Standardkortets lokala agentregler använder agentens repliker. Slutlig delanalys räknar om hela samtalet.
+- Kundens LLM-spärr gäller även för längre samtal och valfri sentimentgranskning. Vid fel i obligatorisk PII-maskering fortsätter lokal QA.
+- Samtalsmått använder full text, taltid och hela sentimentserien som cacheunderlag. Modellfel markeras med `sentiment:unavailable`. Slutrapporten uppdaterar LLM-status efter analysen.
+- Nya syntetiska sentimentdata delas per text före upprepning. Mätningen redovisar unika texter och överlapp med träning. Befintliga testdata är oförändrade.
+
+### Added
+- **L4 API-rigor** — OpenAPI-inventering av alla HTTP-paths, auth-inventering (varje dokumenterad route är publik eller 401), analysis-jobs GET/result/cancel + 409/413/429, felkontrakt för 502/`asr_empty_transcript`/dev-mode, LM Studio `/llm/providers`-status. `make test-api` matchar CI (`test_customer_profiles` + webui OpenAPI-snapshot).
+
 ### Changed
 - **Agentguide efter Etapp 2/3** — `docs/LLM_AGENT_GUIDE.md` dokumenterar fail-closed ASR, kundkläm och CallStore så agenter inte återinför tyst tom-ASR-fallback. `docs/WINDOWS_INSTALL.md` pekar på `customers.mode: disabled` tills R04.
 - **Batch/scan-persistens** — `/batch_transcribe`, `/batch_analyze_conversation`, `/scan_process` och light `/analyze_conversation` skriver CallStore-artefakter (ok + fail-orsak) med samma idempotens som enkeluppladdningen.
@@ -15,6 +30,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Fas4 + compare kundkläm** — `/agent_performance`, insights/QA/alerts/search och `/analyze_pipeline/compare` resolvar `original_filename` (även när fältet saknas) och kläms mot kundpolicy.
 
 ### Fixed
+- **Analysis-job 413-envelope** — payload över 2 MiB får `error_code=payload_too_large` och `X-Request-ID`, samma felkontrakt som övriga HTTP-fel.
+- **HTTP 400 var `internal_error`** — Idempotency-Key och ogiltig upload-format klassas nu som `validation_error`.
+- **Upload utan `API_MEDIA_ROOT`** — 422 `configuration_error` i stället för 500/`internal_error`.
 - **CI unit Fas4/sklearn/auth-isolation** — Fas4-KPI-tester matchar `score_agreement` och `heuristic: evidence_or_rationale`. `LearnedBlender.fit_sklearn` skickar inte borttaget `LogisticRegression(multi_class=...)`. API-settings-cache nollställer auth/media-env så `/status`-tester inte får 401. `evaluate llm-quality` typas som `dict` för mypy.
 - **CI docker/mypy/fail-closed-mocks** — Dockerfile kopierar inte längre saknad rot-`ROADMAP.md` (filen ligger i `docs/`). Staging-compose tillåter saknad `.env`. Preference-gate skippar utan pydantic. Mypy pin 1.16.1. Dev-extra får pydantic; training-extra får pandas/typer. ASR-hjälpartester skickar användbart tal. `/analyze_pipeline` behandlar `llm_enabled=None` som arv. API-lagertester kör `test_customer_profiles.py` så täckningen når 90 %.
 - **Tyst LLM-request ärver kund/profil** — `clamp_execution_policy(requested_llm_enabled=None)` stänger inte längre av holistisk LLM. `/analyze_conversation` med `use_full_pipeline` följer `customer.llm.enabled` (första allowlist-provider) eller callcenter-profilens default. Explicit `False` tvingar fortfarande av.

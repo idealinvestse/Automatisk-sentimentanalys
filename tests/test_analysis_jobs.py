@@ -72,3 +72,18 @@ def test_analysis_job_queue_limit_rejects_overflow(tmp_path: Path) -> None:
     with pytest.raises(OverflowError):
         manager.submit({"segments": [{"text": "c"}]}, slow_runner)
     manager.shutdown()
+
+
+def test_analysis_job_cancel_and_result_edge_cases(tmp_path: Path) -> None:
+    manager = AnalysisJobManager(tmp_path)
+    assert manager.cancel("missing") == "not_found"
+    assert manager.result("missing") is None
+
+    job = manager.submit({"segments": [{"text": "a"}]}, lambda payload: {"degraded": []})
+    _wait(manager, job.job_id)
+    assert manager.cancel(job.job_id) == "already_finished"
+
+    corrupt = manager._result_path(job.job_id)
+    corrupt.write_text("not-json", encoding="utf-8")
+    assert manager.result(job.job_id) is None
+    manager.shutdown()

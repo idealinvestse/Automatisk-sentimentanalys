@@ -24,15 +24,17 @@ TransformersTranscriber:
 - graceful fallback to post-diarization (add_diarization) when whisperx
   diarization cannot be used (missing HF token etc.)
 
-The default model for whisperx is mapped from KB aliases to "large-v3"
-because WhisperX alignment models are trained against the original OpenAI
-Whisper checkpoints. KB-Whisper can still be used via the "faster" or
-"transformers" backends (recommended for highest Swedish WER).
+Provides high-quality word alignment and optional end-to-end diarization.
+Supports KBLab Swedish Whisper checkpoints (e.g. ``KBLab/kb-whisper-large``) paired
+with WhisperX's Swedish phoneme aligner (``KBLab/wav2vec2-large-voxrex-swedish``).
 """
 
 from __future__ import annotations
 
+import dataclasses
+import inspect
 import logging
+import math
 import os
 import sys
 import time
@@ -52,6 +54,52 @@ try:
 except Exception:
     whisperx = None  # type: ignore
     _HAS_WHISPERX = False
+
+
+def _optional_finite_float(val: Any) -> float | None:
+    """Return finite float value or None (never coerces missing timings to 0.0)."""
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        parsed = float(val)
+    except (TypeError, ValueError):
+        return None
+    return parsed if math.isfinite(parsed) else None
+
+
+def _word_from_whisperx_dict(w: dict[str, Any]) -> Word:
+    """Convert a WhisperX aligned/diarized word dict into ``Word`` cleanly."""
+    raw_prob = _optional_finite_float(w.get("score", w.get("probability")))
+    return Word(
+        start=_optional_finite_float(w.get("start")),
+        end=_optional_finite_float(w.get("end")),
+        word=str(w.get("word", w.get("text", ""))).strip(),
+        prob=raw_prob if raw_prob is not None else 0.0,
+        speaker=w.get("speaker"),
+    )
+
+
+def _segments_from_whisperx_raw(segments_raw: list[dict[str, Any]]) -> list[Segment]:
+    """Convert raw WhisperX segment dicts to internal ``Segment`` objects."""
+    segs: list[Segment] = []
+    for s in segments_raw:
+        words = [_word_from_whisperx_dict(w) for w in (s.get("words") or [])]
+        avg_conf = sum(w.prob for w in words) / max(1, len(words)) if words else None
+        low_conf = avg_conf is not None and avg_conf < 0.60
+        segs.append(
+            Segment(
+                start=float(s.get("start", 0.0) or 0.0),
+                end=float(s.get("end", 0.0) or 0.0),
+                text=str(s.get("text", "")).strip(),
+                words=words,
+                speaker=s.get("speaker"),
+                avg_confidence=avg_conf,
+                confidence=avg_conf,
+                low_confidence=low_conf,
+                properties={"backend": "whisperx"},
+            )
+        )
+    return segs
 
 
 class WhisperXTranscriber:
@@ -75,18 +123,8 @@ class WhisperXTranscriber:
         self._diarize_model: Any = None
 
     def _resolve_for_whisperx(self, name: str) -> str:
-        """Map common aliases to a WhisperX-friendly checkpoint name."""
-        resolved = resolve_model_name_for_backend(name, "whisperx")
-        lower = resolved.lower()
-        if "kb-whisper" in lower or "kblab" in lower:
-            logger.info(
-                "WhisperX backend received KB-Whisper alias '%s' -> mapping to 'large-v3' "
-                "(WhisperX alignment targets original Whisper checkpoints; "
-                "use backend=faster for pure KB-Whisper WER advantage on Swedish).",
-                resolved,
-            )
-            return "large-v3"
-        return resolved
+        """Resolve model aliases for WhisperX while preserving KBLab Swedish models."""
+        return resolve_model_name_for_backend(name, "whisperx")
 
     def _get_device_str(self) -> str:
         """Device string for pyannote / torch (``cuda:0``, ``cpu``, ``mps``)."""
@@ -241,6 +279,7 @@ class WhisperXTranscriber:
         initial_prompt: str | None = None,
         preprocess: bool = False,
         preprocess_mode: str | None = None,
+        diarization_backend: str | None = None,
     ) -> Transcript:
         """Transcribe audio using WhisperX (with optional alignment + diarization).
 
@@ -285,32 +324,67 @@ class WhisperXTranscriber:
             wmodel = self._get_model(revision=revision)
             audio = whisperx.load_audio(asr_audio_path)
 
-            # WhisperX transcribe call. batch_size chosen for reasonable VRAM usage.
-            # vad_filter is applied inside the underlying faster-whisper call when possible.
+            # Filter kwargs to match the actual WhisperX pipeline signature and apply
+            # decoding options (beam_size, initial_prompt, hotwords) via pipeline.options
+            # when present (real whisperx.asr.FasterWhisperPipeline rejects them as kwargs).
             transcribe_kwargs: dict[str, Any] = {
                 "batch_size": 16,
                 "language": language,
             }
-            # beam_size is supported via the inner whisper decoding in recent whisperx
+            if chunk_length_s and chunk_length_s > 0:
+                transcribe_kwargs["chunk_size"] = chunk_length_s
             if beam_size and beam_size != 5:
                 transcribe_kwargs["beam_size"] = beam_size
-
-            # Hotwords (list or str) and initial_prompt are forwarded to the underlying
-            # faster-whisper model. This is the primary way to improve WER on domain
-            # terms for call center (e.g. "fakturering", company names).
             if initial_prompt:
                 transcribe_kwargs["initial_prompt"] = initial_prompt
             hotwords_str = format_hotwords_for_asr(hotwords)
             if hotwords_str:
                 transcribe_kwargs["hotwords"] = hotwords_str
-
-            # Some versions expose vad_filter; we pass it defensively
             if not vad:
                 transcribe_kwargs["vad_filter"] = False
             elif vad_parameters is not None:
                 transcribe_kwargs["vad_parameters"] = vad_parameters
 
-            result: dict[str, Any] = wmodel.transcribe(audio, **transcribe_kwargs)
+            accepts_var_kw = False
+            accepted_params: set[str] = set()
+            try:
+                sig = inspect.signature(wmodel.transcribe)
+                accepts_var_kw = any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+                )
+                accepted_params = set(sig.parameters.keys())
+            except (TypeError, ValueError):
+                accepts_var_kw = True
+
+            if accepts_var_kw:
+                call_kwargs = transcribe_kwargs
+            else:
+                call_kwargs = {k: v for k, v in transcribe_kwargs.items() if k in accepted_params}
+
+            orig_options = getattr(wmodel, "options", None)
+            swapped_options = False
+            if (
+                orig_options is not None
+                and dataclasses.is_dataclass(orig_options)
+                and not isinstance(orig_options, type)
+            ):
+                opt_fields = {f.name for f in dataclasses.fields(orig_options)}
+                updates: dict[str, Any] = {}
+                if beam_size and beam_size != 5 and "beam_size" in opt_fields:
+                    updates["beam_size"] = beam_size
+                if initial_prompt and "initial_prompt" in opt_fields:
+                    updates["initial_prompt"] = initial_prompt
+                if hotwords_str and "hotwords" in opt_fields:
+                    updates["hotwords"] = hotwords_str
+                if updates:
+                    wmodel.options = dataclasses.replace(orig_options, **updates)
+                    swapped_options = True
+
+            try:
+                result: dict[str, Any] = wmodel.transcribe(audio, **call_kwargs)
+            finally:
+                if swapped_options:
+                    wmodel.options = orig_options
 
             # --- Forced alignment for accurate word timestamps (key for call center evidence) ---
             if word_timestamps:
@@ -336,38 +410,7 @@ class WhisperXTranscriber:
 
             # Convert WhisperX segments (dicts) into our Segment / Word dataclasses
             segments_raw: list[dict[str, Any]] = result.get("segments", []) or []
-            segs: list[Segment] = []
-            for s in segments_raw:
-                words: list[Word] = []
-                raw_words = s.get("words") or []
-                for w in raw_words:
-                    # WhisperX word dicts use "word", "start", "end", "score" (or "probability")
-                    words.append(
-                        Word(
-                            start=float(w.get("start", 0.0) or 0.0),
-                            end=float(w.get("end", 0.0) or 0.0),
-                            word=str(w.get("word", w.get("text", ""))).strip(),
-                            prob=float(w.get("score", w.get("probability", 0.0)) or 0.0),
-                        )
-                    )
-
-                avg_conf: float | None = None
-                if words:
-                    avg_conf = sum(w.prob for w in words) / max(1, len(words))
-
-                low_conf = avg_conf is not None and avg_conf < 0.60
-                seg = Segment(
-                    start=float(s.get("start", 0.0) or 0.0),
-                    end=float(s.get("end", 0.0) or 0.0),
-                    text=str(s.get("text", "")).strip(),
-                    words=words,
-                    speaker=s.get("speaker"),  # may be present if diarization ran inside whisperx
-                    avg_confidence=avg_conf,
-                    confidence=avg_conf,
-                    low_confidence=low_conf,
-                    properties={"backend": "whisperx"},
-                )
-                segs.append(seg)
+            segs = _segments_from_whisperx_raw(segments_raw)
 
             proc = time.time() - t0
             logger.info(
@@ -387,9 +430,14 @@ class WhisperXTranscriber:
                 revision=revision,
             )
 
-            # --- Integrated diarization (preferred path when available) ---
+            # --- Integrated diarization (preferred path when available unless overridden) ---
             used_internal_diar = False
-            if diarize:
+            normalized_diar = (
+                str(diarization_backend).strip().lower().replace("-", "_")
+                if diarization_backend is not None
+                else None
+            )
+            if diarize and normalized_diar not in {"heuristic", "sherpa_onnx"}:
                 diar_model = self._get_diarize_model()
                 if diar_model is not None:
                     try:
@@ -404,37 +452,7 @@ class WhisperXTranscriber:
                         result = whisperx.assign_word_speakers(diarize_segments, result)
                         # Rebuild segments so that speaker labels are reflected in our model objects
                         segments_raw = result.get("segments", segments_raw)
-                        segs = []
-                        for s in segments_raw:
-                            words = []
-                            for w in s.get("words") or []:
-                                words.append(
-                                    Word(
-                                        start=float(w.get("start", 0.0) or 0.0),
-                                        end=float(w.get("end", 0.0) or 0.0),
-                                        word=str(w.get("word", w.get("text", ""))).strip(),
-                                        prob=float(
-                                            w.get("score", w.get("probability", 0.0)) or 0.0
-                                        ),
-                                    )
-                                )
-                            avg_conf = (
-                                sum(w.prob for w in words) / max(1, len(words)) if words else None
-                            )
-                            low_conf = avg_conf is not None and avg_conf < 0.60
-                            segs.append(
-                                Segment(
-                                    start=float(s.get("start", 0.0) or 0.0),
-                                    end=float(s.get("end", 0.0) or 0.0),
-                                    text=str(s.get("text", "")).strip(),
-                                    words=words,
-                                    speaker=s.get("speaker"),
-                                    avg_confidence=avg_conf,
-                                    confidence=avg_conf,
-                                    low_confidence=low_conf,
-                                    properties={"backend": "whisperx"},
-                                )
-                            )
+                        segs = _segments_from_whisperx_raw(segments_raw)
 
                         speakers = sorted({s.speaker for s in segs if s.speaker})
                         transcript = Transcript(
@@ -469,7 +487,12 @@ class WhisperXTranscriber:
             # This preserves the exact same behavior and output shape for downstream code.
             if diarize and not used_internal_diar:
                 transcript = add_diarization(
-                    transcript, audio_path, diarize=True, num_speakers=num_speakers
+                    transcript,
+                    audio_path,
+                    diarize=True,
+                    num_speakers=num_speakers,
+                    diarization_backend=diarization_backend,
+                    device=self.device,
                 )
 
             return transcript

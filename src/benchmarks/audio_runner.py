@@ -676,3 +676,658 @@ def run_compare(
         summary={"by_provider": by_provider},
         errors=errors,
     )
+
+
+def _cuda_peak_reset_and_enabled(device: str) -> bool:
+    """Reset CUDA peak memory stats when tracking GPU execution on an active CUDA device."""
+    dev = str(device or "").strip().lower()
+    if not (dev.startswith("cuda") or dev == "auto"):
+        return False
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            torch.cuda.reset_peak_memory_stats()
+            return True
+    except Exception:
+        return False
+    return False
+
+
+def _read_cuda_peak_mb(enabled: bool) -> float | None:
+    """Read CUDA peak allocated VRAM in MiB when tracking is active."""
+    if not enabled:
+        return None
+    try:
+        import torch
+
+        return round(torch.cuda.max_memory_allocated() / (1024 * 1024), 2)
+    except Exception:
+        return None
+
+
+def _run_pipeline_hypothesis(
+    call: Any,
+    *,
+    asr_provider: str = "local",
+    asr_backend: str = "faster",
+    asr_model: str = "kb-whisper-large",
+    diarization_backend: str = "heuristic",
+    device: str = "cpu",
+    language: str = "sv",
+    profile: str = "callcenter",
+    preprocess_mode: str = "callcenter",
+    num_speakers: int | None = None,
+    unload_asr_before_diarize: bool = False,
+) -> Any:
+    """Run local pipeline/abstain preset on a single ReferenceCall, capturing memory/latency."""
+    import gc
+    import tracemalloc
+
+    from ..pipeline import CallAnalysisPipeline
+    from ..transcription.base import add_diarization
+    from ..transcription.factory import clear_transcriber_cache
+    from ..transcription.router import AsrRouter
+    from .diarization_eval import (
+        CallHypothesis,
+        diarization_error_rate,
+        hypothesis_words_from_segments,
+    )
+
+    diar_norm = str(diarization_backend or "heuristic").strip().lower().replace("-", "_")
+    if asr_provider != "local" or diar_norm not in {
+        "heuristic",
+        "pyannote",
+        "sherpa_onnx",
+        "abstain",
+    }:
+        raise ValueError(
+            "Expected local ASR and heuristic, pyannote, sherpa_onnx or abstain diarization"
+        )
+    if not call.audio_path:
+        return CallHypothesis(
+            call_id=call.call_id,
+            ok=False,
+            error="missing_audio_path",
+            audio_duration_s=call.audio_duration_s,
+        )
+
+    _require_cuda_if_requested(device)
+    started = time.perf_counter()
+    was_tracing = tracemalloc.is_tracing()
+    if not was_tracing:
+        tracemalloc.start()
+    gpu_tracking = _cuda_peak_reset_and_enabled(device)
+    try:
+        # Select the engine explicitly. Auto-selection by HF_TOKEN would make
+        # differently named benchmark presets run the same backend.
+        transcript = AsrRouter().transcribe(
+            call.audio_path,
+            provider="local",
+            backend=asr_backend,
+            model_name=asr_model,
+            device=device,
+            language=language,
+            diarize=False,
+            preprocess_mode=preprocess_mode,
+            word_timestamps=True,
+        )
+        if not any(seg.text.strip() for seg in transcript.segments):
+            raise ValueError("empty_asr")
+        if unload_asr_before_diarize:
+            clear_transcriber_cache()
+            gc.collect()
+            if gpu_tracking:
+                import torch
+
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+        if diar_norm != "abstain":
+            transcript = add_diarization(
+                transcript,
+                call.audio_path,
+                True,
+                num_speakers,
+                diarization_backend=diar_norm,
+                device=device,
+            )
+            diar_info = transcript.diarization or {}
+            if diar_info.get("backend") != diar_norm:
+                reason = diar_info.get("reason") or diar_info.get("error") or "unavailable"
+                raise RuntimeError(f"diarization_backend_unavailable:{reason}")
+        segments = [seg.to_dict() for seg in transcript.segments]
+        if diar_norm == "abstain":
+            for segment in segments:
+                segment.update(speaker="UNKNOWN", speaker_confidence=0.0, speaker_source="abstain")
+                for word in segment.get("words", []):
+                    word["speaker"] = "UNKNOWN"
+        pipeline = CallAnalysisPipeline(device=device, profile=profile)
+        pipeline.llm_blocked = True
+        report = pipeline.analyze_segments(segments)
+        role_map = report.results.get("role", {}).get("roles", {})
+        words = hypothesis_words_from_segments(report.segments, role_map=role_map)
+        qa_res = (report.results or {}).get("qa")
+        _, peak_bytes = tracemalloc.get_traced_memory()
+        return CallHypothesis(
+            call_id=call.call_id,
+            ok=True,
+            words=words,
+            qa_result=qa_res if isinstance(qa_res, dict) else None,
+            der=diarization_error_rate(
+                call.turns, (transcript.diarization or {}).get("segments", [])
+            ),
+            latency_s=round(time.perf_counter() - started, 4),
+            audio_duration_s=call.audio_duration_s,
+            peak_memory_mb=round(peak_bytes / (1024 * 1024), 3),
+            peak_gpu_memory_mb=_read_cuda_peak_mb(gpu_tracking),
+        )
+    except Exception as exc:
+        logger.warning("Diarization eval failed (%s)", type(exc).__name__)
+        _, peak_bytes = tracemalloc.get_traced_memory()
+        return CallHypothesis(
+            call_id=call.call_id,
+            ok=False,
+            error=type(exc).__name__,
+            latency_s=round(time.perf_counter() - started, 4),
+            audio_duration_s=call.audio_duration_s,
+            peak_memory_mb=round(peak_bytes / (1024 * 1024), 3),
+            peak_gpu_memory_mb=_read_cuda_peak_mb(gpu_tracking),
+        )
+    finally:
+        if not was_tracing and tracemalloc.is_tracing():
+            tracemalloc.stop()
+
+
+def evaluate_diarization_calls(
+    calls: list[Any],
+    *,
+    run_id: str = "frozen_local_kb_whisper",
+    asr_provider: str = "local",
+    asr_backend: str = "faster",
+    asr_model: str = "kb-whisper-large",
+    diarization_backend: str = "heuristic",
+    device: str = "cpu",
+    language: str = "sv",
+    profile: str = "callcenter",
+    preprocess_mode: str = "callcenter",
+    num_speakers: int | None = None,
+    unload_asr_before_diarize: bool = False,
+    cold_start: bool = False,
+    collar_s: float = 1.0,
+    hypothesis_fn: Any | None = None,
+) -> Any:
+    """Evaluate a frozen or candidate diarization configuration across ReferenceCalls."""
+    from .diarization_eval import evaluate_hypotheses
+
+    hypotheses = []
+    for call in calls:
+        if hypothesis_fn is not None:
+            try:
+                hyp = hypothesis_fn(call)
+            except Exception as exc:
+                from .diarization_eval import CallHypothesis
+
+                hyp = CallHypothesis(
+                    call_id=call.call_id,
+                    ok=False,
+                    error=type(exc).__name__,
+                    audio_duration_s=call.audio_duration_s,
+                )
+        else:
+            hyp = _run_pipeline_hypothesis(
+                call,
+                asr_provider=asr_provider,
+                asr_backend=asr_backend,
+                asr_model=asr_model,
+                diarization_backend=diarization_backend,
+                device=device,
+                language=language,
+                profile=profile,
+                preprocess_mode=preprocess_mode,
+                num_speakers=num_speakers,
+                unload_asr_before_diarize=unload_asr_before_diarize,
+            )
+        hypotheses.append(hyp)
+
+    return evaluate_hypotheses(
+        calls,
+        hypotheses,
+        run_id=run_id,
+        preset=diarization_backend,
+        cold_start=cold_start,
+        collar_s=collar_s,
+    )
+
+
+def compare_diarization_baselines(
+    calls: list[Any],
+    *,
+    baseline_config: dict[str, Any] | None = None,
+    candidate_config: dict[str, Any] | None = None,
+    device: str = "cpu",
+    language: str = "sv",
+    num_speakers: int | None = None,
+    speed_only: bool = False,
+    collar_s: float = 1.0,
+    baseline_fn: Any | None = None,
+    candidate_fn: Any | None = None,
+) -> Any:
+    """Run paired baseline vs. candidate evaluation and enforce the P1 decision rule."""
+    from .diarization_eval import (
+        ABSTAIN_REFERENCE_BASELINE,
+        FROZEN_LOCAL_BASELINE,
+        compare_diarization_runs,
+    )
+
+    base_cfg = dict(FROZEN_LOCAL_BASELINE)
+    if baseline_config:
+        base_cfg.update(baseline_config)
+    cand_cfg = dict(ABSTAIN_REFERENCE_BASELINE)
+    if candidate_config:
+        cand_cfg.update(candidate_config)
+
+    baseline_run = evaluate_diarization_calls(
+        calls,
+        run_id=str(base_cfg.get("name", "baseline")),
+        asr_provider=str(base_cfg.get("asr_provider", "local")),
+        asr_backend=str(base_cfg.get("asr_backend", "faster")),
+        asr_model=str(base_cfg.get("asr_model", "kb-whisper-large")),
+        diarization_backend=str(base_cfg.get("diarization_backend", "heuristic")),
+        device=device,
+        language=language,
+        num_speakers=base_cfg.get("num_speakers", num_speakers),
+        unload_asr_before_diarize=bool(base_cfg.get("unload_asr_before_diarize", False)),
+        collar_s=collar_s,
+        hypothesis_fn=baseline_fn,
+    )
+    candidate_run = evaluate_diarization_calls(
+        calls,
+        run_id=str(cand_cfg.get("name", "candidate")),
+        asr_provider=str(cand_cfg.get("asr_provider", "local")),
+        asr_backend=str(cand_cfg.get("asr_backend", "faster")),
+        asr_model=str(cand_cfg.get("asr_model", "kb-whisper-large")),
+        diarization_backend=str(cand_cfg.get("diarization_backend", "abstain")),
+        device=device,
+        language=language,
+        num_speakers=cand_cfg.get("num_speakers", num_speakers),
+        unload_asr_before_diarize=bool(cand_cfg.get("unload_asr_before_diarize", False)),
+        collar_s=collar_s,
+        hypothesis_fn=candidate_fn,
+    )
+    return compare_diarization_runs(
+        baseline_run,
+        candidate_run,
+        speed_only=speed_only,
+    )
+
+
+def _inspect_audio_format(path: str) -> dict[str, Any]:
+    """Read basic WAV header metadata without opening audio payloads in logs."""
+    import wave
+
+    info: dict[str, Any] = {"channels": None, "sample_rate": None, "duration_s": None}
+    try:
+        with wave.open(path, "rb") as wf:
+            rate = int(wf.getframerate())
+            channels = int(wf.getnchannels())
+            frames = int(wf.getnframes())
+            info["channels"] = channels
+            info["sample_rate"] = rate
+            info["duration_s"] = round(frames / rate, 3) if rate > 0 else None
+    except Exception:
+        pass
+    if info["duration_s"] is None:
+        from ..diarization import DiarizationPipeline
+
+        dur = DiarizationPipeline._get_audio_duration(path)
+        info["duration_s"] = round(dur, 3) if dur > 0 else None
+    return info
+
+
+def probe_diarization_audio(
+    audio_paths: list[str],
+    *,
+    backends: list[str] | None = None,
+    num_speakers_modes: list[int | None] | None = None,
+    asr_backend: str = "faster",
+    asr_model: str = "kb-whisper-large",
+    device: str = "cuda",
+    language: str = "sv",
+    profile: str = "callcenter",
+    preprocess_mode: str = "callcenter",
+    cold_start: bool = True,
+) -> dict[str, Any]:
+    """Probe mono/multi-backend diarization candidates on local audio (privacy-safe, zero text).
+
+    Runs local ASR once per audio file so every diarization backend and speaker-count
+    mode receives identical ASR segments and word timestamps.
+    """
+    import copy
+    import tracemalloc
+    from pathlib import Path
+
+    from ..core.turns import speaker_role
+    from ..diarization import clear_diarization_cache
+    from ..pipeline import CallAnalysisPipeline
+    from ..transcription.base import add_diarization
+    from ..transcription.router import AsrRouter
+
+    selected_backends = [
+        str(b).strip().lower().replace("-", "_")
+        for b in (backends or ["heuristic", "sherpa_onnx", "pyannote"])
+        if str(b).strip()
+    ]
+    modes = num_speakers_modes if num_speakers_modes is not None else [None, 2]
+    _require_cuda_if_requested(device)
+    if cold_start:
+        clear_diarization_cache()
+
+    warmed_configs: set[tuple[str, int | None]] = set()
+    rows: list[dict[str, Any]] = []
+    router = AsrRouter()
+
+    for audio_path in audio_paths:
+        fmt = _inspect_audio_format(audio_path)
+        file_name = Path(audio_path).name
+        asr_started = time.perf_counter()
+        asr_error: str | None = None
+        base_transcript = None
+        asr_gpu_track = _cuda_peak_reset_and_enabled(device)
+        try:
+            base_transcript = router.transcribe(
+                audio_path,
+                provider="local",
+                backend=asr_backend,
+                model_name=asr_model,
+                device=device,
+                language=language,
+                diarize=False,
+                preprocess_mode=preprocess_mode,
+                word_timestamps=True,
+            )
+            if not any(seg.text.strip() for seg in base_transcript.segments):
+                asr_error = "empty_asr"
+        except Exception as exc:
+            asr_error = type(exc).__name__
+        asr_latency_s = round(time.perf_counter() - asr_started, 3)
+        asr_gpu_mb = _read_cuda_peak_mb(asr_gpu_track)
+
+        dur = fmt["duration_s"] or getattr(base_transcript, "duration", None)
+        if fmt["duration_s"] is None and isinstance(dur, (int, float)) and dur > 0:
+            fmt["duration_s"] = round(float(dur), 3)
+
+        for backend_norm in selected_backends:
+            effective_modes = [None] if backend_norm == "heuristic" else list(modes)
+            for n_sp in effective_modes:
+                if base_transcript is None or asr_error is not None:
+                    rows.append(
+                        {
+                            "file": file_name,
+                            **fmt,
+                            "backend_requested": backend_norm,
+                            "backend_actual": None,
+                            "ok": False,
+                            "error": asr_error or "asr_failed",
+                            "reason": asr_error,
+                            "num_speakers_requested": n_sp,
+                            "speakers_detected": 0,
+                            "diar_segments": 0,
+                            "asr_segments": 0,
+                            "asr_words": 0,
+                            "assigned_segments": 0,
+                            "unknown_segments": 0,
+                            "assigned_segment_ratio": 0.0,
+                            "unknown_segment_ratio": 0.0,
+                            "overlap_segments": 0,
+                            "roles_summary": {"agent": 0, "customer": 0, "unknown": 0},
+                            "qa_status": "not_evaluable",
+                            "qa_score": None,
+                            "qa_passed": None,
+                            "word_turn_count": 0,
+                            "assigned_words": 0,
+                            "unknown_words": 0,
+                            "assigned_word_ratio": 0.0,
+                            "unknown_word_ratio": 0.0,
+                            "overlap_words": 0,
+                            "missing_timestamp_words": 0,
+                            "source_segment_count_preserved": True,
+                            "asr_latency_s": asr_latency_s,
+                            "asr_peak_gpu_mb": asr_gpu_mb,
+                            "diar_latency_s": None,
+                            "diar_rtf": None,
+                            "peak_python_mb": None,
+                            "peak_gpu_mb": None,
+                            "cold_start": False,
+                        }
+                    )
+                    continue
+
+                is_cold = (backend_norm, n_sp) not in warmed_configs
+                warmed_configs.add((backend_norm, n_sp))
+
+                was_tracing = tracemalloc.is_tracing()
+                if not was_tracing:
+                    tracemalloc.start()
+                diar_gpu_track = _cuda_peak_reset_and_enabled(device)
+                t0 = time.perf_counter()
+                try:
+                    tx_copy = copy.deepcopy(base_transcript)
+                    diared = add_diarization(
+                        tx_copy,
+                        audio_path,
+                        True,
+                        n_sp,
+                        diarization_backend=backend_norm,
+                        device=device,
+                    )
+                    diar_latency_s = round(time.perf_counter() - t0, 4)
+                    diar_info = diared.diarization or {}
+                    backend_actual = diar_info.get("backend")
+                    diar_reason = diar_info.get("reason")
+                    diar_error = diar_info.get("error")
+                    ok = backend_actual == backend_norm
+
+                    seg_dicts = [s.to_dict() for s in diared.segments]
+                    assigned = sum(
+                        1
+                        for s in seg_dicts
+                        if str(s.get("speaker") or "").strip().upper() not in {"", "UNKNOWN"}
+                    )
+                    total_segs = len(seg_dicts)
+                    unknown_segs = total_segs - assigned
+                    overlap_segs = sum(1 for s in seg_dicts if s.get("overlap"))
+                    total_words = sum(len(s.get("words") or []) for s in seg_dicts)
+
+                    pipeline = CallAnalysisPipeline(device=device, profile=profile)
+                    pipeline.llm_blocked = True
+                    report = pipeline.analyze_segments(seg_dicts)
+                    role_map = report.results.get("role", {}).get("roles", {})
+                    role_counts = {"agent": 0, "customer": 0, "unknown": 0}
+                    for rseg in report.segments:
+                        r = speaker_role(rseg.get("speaker"), role_map)
+                        role_counts[r if r in role_counts else "unknown"] += 1
+                    qa_res = (report.results or {}).get("qa") or {}
+                    wt = (report.results or {}).get("word_turns") or {}
+                    _, peak_bytes = tracemalloc.get_traced_memory()
+                    peak_gpu_mb = _read_cuda_peak_mb(diar_gpu_track)
+                    row_dur = fmt["duration_s"]
+                    rows.append(
+                        {
+                            "file": file_name,
+                            **fmt,
+                            "backend_requested": backend_norm,
+                            "backend_actual": backend_actual,
+                            "ok": ok,
+                            "error": None
+                            if ok
+                            else (diar_reason or diar_error or "backend_mismatch"),
+                            "reason": diar_reason,
+                            "num_speakers_requested": n_sp,
+                            "speakers_detected": int(diar_info.get("num_speakers") or 0),
+                            "diar_segments": len(diar_info.get("segments") or []),
+                            "asr_segments": total_segs,
+                            "asr_words": total_words,
+                            "assigned_segments": assigned,
+                            "unknown_segments": unknown_segs,
+                            "assigned_segment_ratio": round(assigned / total_segs, 3)
+                            if total_segs
+                            else 0.0,
+                            "unknown_segment_ratio": round(unknown_segs / total_segs, 3)
+                            if total_segs
+                            else 0.0,
+                            "overlap_segments": overlap_segs,
+                            "roles_summary": role_counts,
+                            "qa_status": qa_res.get("status"),
+                            "qa_score": qa_res.get("overall_qa_score"),
+                            "qa_passed": qa_res.get("passed"),
+                            "word_turn_count": int(wt.get("turn_count") or 0),
+                            "assigned_words": int(wt.get("assigned_word_count") or 0),
+                            "unknown_words": int(wt.get("unknown_word_count") or 0),
+                            "assigned_word_ratio": float(wt.get("assigned_word_ratio") or 0.0),
+                            "unknown_word_ratio": float(wt.get("unknown_word_ratio") or 0.0),
+                            "overlap_words": int(wt.get("overlap_word_count") or 0),
+                            "missing_timestamp_words": int(
+                                wt.get("missing_timestamp_word_count") or 0
+                            ),
+                            "source_segment_count_preserved": (
+                                wt.get("source_segment_count") == total_segs
+                                and len(report.segments) == total_segs
+                            ),
+                            "asr_latency_s": asr_latency_s,
+                            "asr_peak_gpu_mb": asr_gpu_mb,
+                            "diar_latency_s": diar_latency_s,
+                            "diar_rtf": round(diar_latency_s / row_dur, 4)
+                            if isinstance(row_dur, (int, float)) and row_dur > 0
+                            else None,
+                            "peak_python_mb": round(peak_bytes / (1024 * 1024), 3),
+                            "peak_gpu_mb": peak_gpu_mb,
+                            "cold_start": is_cold,
+                        }
+                    )
+                except Exception as exc:
+                    diar_latency_s = round(time.perf_counter() - t0, 4)
+                    _, peak_bytes = tracemalloc.get_traced_memory()
+                    rows.append(
+                        {
+                            "file": file_name,
+                            **fmt,
+                            "backend_requested": backend_norm,
+                            "backend_actual": None,
+                            "ok": False,
+                            "error": type(exc).__name__,
+                            "reason": str(exc)[:120],
+                            "num_speakers_requested": n_sp,
+                            "speakers_detected": 0,
+                            "diar_segments": 0,
+                            "asr_segments": len(base_transcript.segments),
+                            "asr_words": 0,
+                            "assigned_segments": 0,
+                            "unknown_segments": len(base_transcript.segments),
+                            "assigned_segment_ratio": 0.0,
+                            "unknown_segment_ratio": 1.0 if base_transcript.segments else 0.0,
+                            "overlap_segments": 0,
+                            "roles_summary": {"agent": 0, "customer": 0, "unknown": 0},
+                            "qa_status": "not_evaluable",
+                            "qa_score": None,
+                            "qa_passed": None,
+                            "word_turn_count": 0,
+                            "assigned_words": 0,
+                            "unknown_words": 0,
+                            "assigned_word_ratio": 0.0,
+                            "unknown_word_ratio": 0.0,
+                            "overlap_words": 0,
+                            "missing_timestamp_words": 0,
+                            "source_segment_count_preserved": True,
+                            "asr_latency_s": asr_latency_s,
+                            "asr_peak_gpu_mb": asr_gpu_mb,
+                            "diar_latency_s": diar_latency_s,
+                            "diar_rtf": None,
+                            "peak_python_mb": round(peak_bytes / (1024 * 1024), 3),
+                            "peak_gpu_mb": _read_cuda_peak_mb(diar_gpu_track),
+                            "cold_start": is_cold,
+                        }
+                    )
+                finally:
+                    if not was_tracing and tracemalloc.is_tracing():
+                        tracemalloc.stop()
+
+    summary: dict[str, dict[str, Any]] = {}
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        mode_tag = (
+            "auto" if row["num_speakers_requested"] is None else str(row["num_speakers_requested"])
+        )
+        key = f"{row['backend_requested']}:{mode_tag}"
+        grouped.setdefault(key, []).append(row)
+
+    for key, group in grouped.items():
+        ok_rows = [r for r in group if r["ok"]]
+        cold_lats = [
+            r["diar_latency_s"]
+            for r in group
+            if r["cold_start"] and r["diar_latency_s"] is not None
+        ]
+        warm_lats = [
+            r["diar_latency_s"]
+            for r in group
+            if not r["cold_start"] and r["diar_latency_s"] is not None
+        ]
+        rtfs = [r["diar_rtf"] for r in ok_rows if r["diar_rtf"] is not None]
+        py_mems = [r["peak_python_mb"] for r in group if r["peak_python_mb"] is not None]
+        gpu_mems = [r["peak_gpu_mb"] for r in group if r["peak_gpu_mb"] is not None]
+        assigned_ratios = [r["assigned_segment_ratio"] for r in ok_rows]
+        unknown_ratios = [r["unknown_segment_ratio"] for r in ok_rows]
+        assigned_word_ratios = [r["assigned_word_ratio"] for r in ok_rows]
+        unknown_word_ratios = [r["unknown_word_ratio"] for r in ok_rows]
+        word_turns_list = [r["word_turn_count"] for r in ok_rows]
+        errors = sorted({str(r["error"]) for r in group if not r["ok"] and r.get("error")})
+        summary[key] = {
+            "n_files": len(group),
+            "n_ok": len(ok_rows),
+            "n_failed": len(group) - len(ok_rows),
+            "errors": errors,
+            "cold_latency_s": round(cold_lats[0], 4) if cold_lats else None,
+            "warm_mean_latency_s": round(sum(warm_lats) / len(warm_lats), 4) if warm_lats else None,
+            "mean_diar_rtf": round(sum(rtfs) / len(rtfs), 4) if rtfs else None,
+            "max_python_mb": round(max(py_mems), 2) if py_mems else None,
+            "max_gpu_mb": round(max(gpu_mems), 2) if gpu_mems else None,
+            "mean_assigned_ratio": round(sum(assigned_ratios) / len(assigned_ratios), 3)
+            if assigned_ratios
+            else None,
+            "mean_unknown_ratio": round(sum(unknown_ratios) / len(unknown_ratios), 3)
+            if unknown_ratios
+            else None,
+            "mean_assigned_word_ratio": round(
+                sum(assigned_word_ratios) / len(assigned_word_ratios), 3
+            )
+            if assigned_word_ratios
+            else None,
+            "mean_unknown_word_ratio": round(sum(unknown_word_ratios) / len(unknown_word_ratios), 3)
+            if unknown_word_ratios
+            else None,
+            "total_overlap_words": sum(int(r.get("overlap_words") or 0) for r in ok_rows),
+            "total_missing_ts_words": sum(
+                int(r.get("missing_timestamp_words") or 0) for r in ok_rows
+            ),
+            "mean_word_turns": round(sum(word_turns_list) / len(word_turns_list), 2)
+            if word_turns_list
+            else None,
+            "qa_evaluable_calls": sum(
+                1 for r in ok_rows if r.get("qa_status") in {"passed", "failed"}
+            ),
+        }
+
+    return {
+        "schema": "diarization_probe_v1",
+        "timestamp": datetime.now(UTC).isoformat(),
+        "asr_backend": asr_backend,
+        "asr_model": asr_model,
+        "device": device,
+        "language": language,
+        "profile": profile,
+        "preprocess_mode": preprocess_mode,
+        "n_files": len(audio_paths),
+        "backends": selected_backends,
+        "summary": summary,
+        "rows": rows,
+    }

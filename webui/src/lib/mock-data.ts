@@ -142,7 +142,7 @@ export interface AgentSummary {
   agent: string;
   calls: number;
   avgSentiment: number;
-  avgQaScore: number;
+  avgQaScore: number | null;
   alertCount: number;
 }
 
@@ -158,10 +158,10 @@ export function summarizeAgents(calls: CallRow[] = MOCK_CALLS): AgentSummary[] {
       agent,
       calls: rows.length,
       avgSentiment: average(rows.map((r) => r.sentimentScore)),
-      avgQaScore: average(rows.map((r) => r.qaScore ?? 0)),
+      avgQaScore: averageQa(rows),
       alertCount: rows.reduce((sum, r) => sum + r.alertCount, 0),
     }))
-    .sort((a, b) => b.avgQaScore - a.avgQaScore);
+    .sort((a, b) => (b.avgQaScore ?? -1) - (a.avgQaScore ?? -1));
 }
 
 export interface CategoryTrendPoint {
@@ -189,7 +189,7 @@ export function summarizeKpis(calls: CallRow[] = MOCK_CALLS) {
   return {
     totalCalls: calls.length,
     avgSentiment: average(calls.map((c) => c.sentimentScore)),
-    avgQaScore: average(qaScores),
+    avgQaScore: qaScores.length ? average(qaScores) : null,
     activeAlerts: calls.reduce((sum, c) => sum + c.alertCount, 0),
   };
 }
@@ -353,3 +353,8 @@ export const MOCK_HOT_TOPICS: HotTopic[] = [
   { topic: "Kontoåterställning", mentions: 15, avgSentiment: 0.61, trend: "down" },
   { topic: "Produktfrågor", mentions: 31, avgSentiment: 0.7, trend: "flat" },
 ];
+
+export function averageQa(rows: CallRow[]) {
+  const scores = rows.map((r) => r.qaScore).filter((v): v is number => v !== null);
+  return scores.length ? average(scores) : null;
+}

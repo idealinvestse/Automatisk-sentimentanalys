@@ -823,6 +823,8 @@ class RoleClassifierResult(BaseModel):
     """Output from the `role` analyzer."""
 
     roles: dict[str, str] = Field(default_factory=dict, description="speaker -> agent|customer")
+    role_support: dict[str, float] = Field(default_factory=dict)
+    role_sources: dict[str, str] = Field(default_factory=dict)
     talk_ratios: dict[str, float] = Field(default_factory=dict)
     question_density: dict[str, float] = Field(default_factory=dict)
     lexical_formality: float = 0.0

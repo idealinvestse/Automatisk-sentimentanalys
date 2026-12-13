@@ -50,6 +50,7 @@ from .error_responses import (
     LLM_ERROR_DETAIL,
     PUBLIC_ERROR_DETAIL,
     TRANSCRIPTION_ERROR_DETAIL,
+    build_error_content,
     error_code_for,
     error_response,
     public_detail,
@@ -116,6 +117,7 @@ def _init_app_state(application: FastAPI) -> None:
 
 class RequestIdMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):  # type: ignore[no-untyped-def]
+        request_id = request.headers.get("X-Request-ID") or str(uuid.uuid4())
         if request.url.path == "/analysis/jobs":
             content_length = request.headers.get("content-length")
             if (
@@ -123,11 +125,18 @@ class RequestIdMiddleware(BaseHTTPMiddleware):
                 and content_length.isdigit()
                 and int(content_length) > 2 * 1024 * 1024
             ):
-                return JSONResponse(
+                response = JSONResponse(
                     status_code=413,
-                    content={"detail": "Analysis job payload exceeds 2 MiB"},
+                    content=build_error_content(
+                        "Analysis job payload exceeds 2 MiB",
+                        request_id=request_id,
+                        error_code=ERROR_CODE_PAYLOAD_TOO_LARGE,
+                    ),
                 )
-        request_id = request.headers.get("X-Request-ID") or str(uuid.uuid4())
+                response.headers["X-Request-ID"] = request_id
+                response.headers["X-Content-Type-Options"] = "nosniff"
+                response.headers["X-Frame-Options"] = "DENY"
+                return response
         job_id = request.headers.get(JOB_HEADER) or request_id
         request.state.request_id = request_id
         set_request_id(request_id)
@@ -273,7 +282,7 @@ def create_app() -> FastAPI:
             code = ERROR_CODE_UNAUTHORIZED
         elif exc.status_code == 429:
             code = ERROR_CODE_RATE_LIMITED
-        elif exc.status_code == 422:
+        elif exc.status_code in {400, 422}:
             code = ERROR_CODE_VALIDATION
         elif exc.status_code == 413:
             code = ERROR_CODE_PAYLOAD_TOO_LARGE

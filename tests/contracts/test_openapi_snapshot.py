@@ -8,27 +8,62 @@ from fastapi.testclient import TestClient
 from src.api.app import create_app
 from src.api.settings import get_api_settings
 
-CORE_PATHS = (
-    "/health",
-    "/ready",
-    "/analyze",
-    "/upload",
-    "/transcribe",
-    "/calls",
-    "/calls/{call_id}",
-    "/llm/analysis-profiles",
-    "/llm/analysis-profiles/{perspective_id}",
-    "/llm/providers",
-    "/analyze_pipeline",
-    "/analyze_pipeline/partial",
-    "/ws/transcription/ticket",
+# Complete HTTP inventory. Adding a router without updating this set must fail CI.
+KNOWN_PATHS = frozenset(
+    {
+        "/health",
+        "/ready",
+        "/metrics",
+        "/analyze",
+        "/upload",
+        "/transcribe",
+        "/batch_transcribe",
+        "/transcription/jobs",
+        "/transcription/jobs/{job_id}",
+        "/transcription/jobs/{job_id}/cancel",
+        "/analyze_conversation",
+        "/batch_analyze_conversation",
+        "/analyze_pipeline",
+        "/analyze_pipeline/partial",
+        "/analyze_pipeline/compare",
+        "/analysis/jobs",
+        "/analysis/jobs/{job_id}",
+        "/analysis/jobs/{job_id}/result",
+        "/analysis/jobs/{job_id}/cancel",
+        "/agent_performance/{agent_id}",
+        "/search/semantic",
+        "/insights/hot_topics",
+        "/qa/score",
+        "/alerts",
+        "/calls",
+        "/calls/{call_id}",
+        "/llm/analysis-profiles",
+        "/llm/analysis-profiles/{perspective_id}",
+        "/llm/providers",
+        "/scan_process",
+        "/ws/transcription/ticket",
+        "/alerting/status",
+        "/alerting/reset-circuit-breaker",
+        "/edge/analyze-text",
+        "/edge/analyze-segments",
+        "/status/processes",
+        "/status/jobs/{job_id}",
+        "/status/health/detail",
+    }
 )
+
+CORE_PATHS = tuple(sorted(KNOWN_PATHS))
 
 REQUIRED_BODY_FIELDS = {
     ("/analyze", "post"): {"texts"},
     ("/analyze_pipeline", "post"): {"segments"},
     ("/analyze_pipeline/partial", "post"): {"segments"},
+    ("/analyze_pipeline/compare", "post"): {"segments", "models"},
+    ("/analysis/jobs", "post"): {"segments"},
     ("/transcribe", "post"): {"audio_path"},
+    ("/analyze_conversation", "post"): {"audio_path"},
+    ("/edge/analyze-text", "post"): {"text"},
+    ("/edge/analyze-segments", "post"): {"segments"},
     ("/calls/{call_id}", "put"): set(),
 }
 
@@ -51,6 +86,14 @@ def test_openapi_core_paths_present(spec: dict) -> None:
     paths = spec.get("paths") or {}
     missing = [path for path in CORE_PATHS if path not in paths]
     assert missing == [], f"OpenAPI missing paths: {missing}"
+
+
+def test_openapi_path_inventory_matches_live_app(spec: dict) -> None:
+    live = frozenset(spec.get("paths") or {})
+    assert live == KNOWN_PATHS, (
+        f"OpenAPI path drift: missing_from_inventory={sorted(live - KNOWN_PATHS)} "
+        f"stale_inventory={sorted(KNOWN_PATHS - live)}"
+    )
 
 
 def test_openapi_required_request_fields(spec: dict) -> None:

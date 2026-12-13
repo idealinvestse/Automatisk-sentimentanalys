@@ -37,6 +37,7 @@ class PipelineLLMContext:
     llm_api_key: str | None
     groq_eu_residency: bool
     qa_scorecard: str = "standard_support_v1"
+    llm_blocked: bool = False
 
 
 def apply_early_pii_redaction(
@@ -77,19 +78,21 @@ def apply_early_pii_redaction(
         # return_log=True, but guard against unexpected dict returns.
         from .llm.schemas import PiiRedactionLog as _PiiRedactionLog
 
-        if isinstance(pii_log, _PiiRedactionLog) and pii_log.total_redacted > 0:
-            logger.info(
-                "PII redaction (early): %d events, types=%s",
-                pii_log.total_redacted,
-                pii_log.types_redacted,
-            )
-            status.info(
-                "pipeline",
-                "pii_redact",
-                f"PII-redigerade {pii_log.total_redacted} händelser",
-                types=pii_log.types_redacted,
-            )
-            segments = [Segment.from_dict(d) for d in redacted_dicts]
+        if isinstance(pii_log, _PiiRedactionLog):
+            if pii_log.total_redacted > 0:
+                logger.info(
+                    "PII redaction (early): %d events, types=%s",
+                    pii_log.total_redacted,
+                    pii_log.types_redacted,
+                )
+                status.info(
+                    "pipeline",
+                    "pii_redact",
+                    f"PII-redigerade {pii_log.total_redacted} händelser",
+                    types=pii_log.types_redacted,
+                )
+            if pii_log.applied_to_local or pii_log.total_redacted > 0:
+                segments = [Segment.from_dict(d) for d in redacted_dicts]
         return segments, pii_log
     except Exception as exc:
         requires_anon = _profile_requires_anonymization()
@@ -113,7 +116,7 @@ def apply_early_pii_redaction(
                 types_redacted=[],
                 applied_to_local=False,
                 profile=profile_name,
-                error=str(exc),
+                error=str(exc) or type(exc).__name__,
             )
             return segments, failure_log
         logger.debug("Early PII redaction skipped (not required): %s", exc)
@@ -179,6 +182,8 @@ def _segments_to_dicts(segments: list[Segment] | list[dict[str, Any]]) -> list[d
 
 def should_use_mistral_llm(segments: list, ctx: PipelineLLMContext) -> bool:
     """Decision logic for hybrid path (profile + length + confidence + explicit flags)."""
+    if ctx.llm_blocked:
+        return False
     if ctx.deep_analysis or ctx.use_mistral_llm:
         return True
     return ctx.profile in {"callcenter", "call", "customer_service"} and len(segments) >= 6
@@ -186,7 +191,7 @@ def should_use_mistral_llm(segments: list, ctx: PipelineLLMContext) -> bool:
 
 def should_use_groq_llm(segments: list, ctx: PipelineLLMContext) -> bool:
     """Decision logic for Groq hybrid path."""
-    if ctx.provider != "groq":
+    if ctx.llm_blocked or ctx.provider != "groq":
         return False
     if ctx.deep_analysis or ctx.use_mistral_llm:
         return True
@@ -245,7 +250,7 @@ def should_run_llm_qa(
     credentials_available: bool,
 ) -> bool:
     """Run LLM QA only after a successful holistic call, never as a retry."""
-    if not credentials_available:
+    if ctx.llm_blocked or not credentials_available:
         return False
     if not isinstance(llm_result, dict):
         return False
@@ -550,8 +555,14 @@ def run_fas4_enrichment(
     ctx: PipelineLLMContext,
 ) -> dict[str, Any]:
     """Run Fas 4 enrichment steps shared by audio and segment analysis."""
+    from dataclasses import replace
+
     from .core.metrics import timed_pipeline
     from .core.tracing import span
+
+    pii_info = results.get("pii_redaction")
+    if isinstance(pii_info, dict) and pii_info.get("error"):
+        ctx = replace(ctx, llm_blocked=True, use_mistral_llm=False, deep_analysis=False)
 
     use_llm = should_use_any_llm(segments or [], ctx)
     status = get_status_reporter()
@@ -668,7 +679,7 @@ def _run_fas4_enrichment_body(
     with degrading_phase("pipeline", "qa_scoring", results=results, result_key="qa"):
         from .compliance_qa import score_call_with_default_scorecard
 
-        creds_ok = _llm_credentials_available(ctx)
+        creds_ok = deep_wanted and _llm_credentials_available(ctx)
         # Avoid retry storms: QA LLM only after a successful holistic call.
         llm_payload = results.get("llm")
         llm_for_qa: dict[str, Any] = llm_payload if isinstance(llm_payload, dict) else {}
@@ -718,10 +729,17 @@ def _run_fas4_enrichment_body(
                 "Fas 4.2 QA scoring used LLM for criteria=%s (hybrid)",
                 qa_res.get("llm_criteria_used"),
             )
+        if isinstance(qa_res, dict) and qa_res.get("status") == "not_evaluable":
+            results.setdefault("degradation", {"mode": "honest"}).setdefault("reasons", []).append(
+                "qa:not_evaluable"
+            )
+        raw_qa_score = qa_res.get("overall_qa_score") if isinstance(qa_res, dict) else None
+        qa_score_str = f"{raw_qa_score:.1f}" if isinstance(raw_qa_score, int | float) else "n/a"
         logger.info(
-            "Fas 4.2 QA complete | score=%.1f passed=%s risk=%s",
-            qa_res.get("overall_qa_score", 0) if isinstance(qa_res, dict) else 0,
-            qa_res.get("passed") if isinstance(qa_res, dict) else False,
+            "Fas 4.2 QA complete | status=%s score=%s passed=%s risk=%s",
+            qa_res.get("status") if isinstance(qa_res, dict) else "?",
+            qa_score_str,
+            qa_res.get("passed") if isinstance(qa_res, dict) else None,
             qa_res.get("risk_level") if isinstance(qa_res, dict) else "?",
         )
 

@@ -86,7 +86,7 @@ export type PipelineReport = Omit<
 > & {
   sentiment_results?: { label?: string; score?: number }[];
   results?: {
-    qa?: { overall_qa_score?: number | null; [key: string]: unknown };
+    qa?: QaAssessment;
     alerts?: Record<string, unknown>[];
     llm_judge?: Record<string, unknown>;
     [key: string]: unknown;
@@ -296,6 +296,8 @@ export interface ComplianceRiskResult {
 
 export interface RoleClassifierResult {
   roles: Record<string, string>;
+  role_support?: Record<string, number>;
+  role_sources?: Record<string, string>;
   talk_ratios: Record<string, number>;
   question_density: Record<string, number>;
   lexical_formality: number;
@@ -332,7 +334,7 @@ export interface AnalyzerResults {
   role?: RoleClassifierResult | null;
   predictive?: PredictiveResult | null;
   agent_performance?: Record<string, unknown> | null;
-  qa?: Record<string, unknown> | null;
+  qa?: QaAssessment | null;
   agent_assessment?: Record<string, unknown> | null;
   agent_assessment_local?: Record<string, unknown> | null;
   customer_metrics?: Record<string, unknown> | null;
@@ -453,15 +455,21 @@ export interface SemanticSearchResponse {
   timestamp: string;
 }
 
+export interface QaAssessment {
+  overall_qa_score?: number | null;
+  passed?: boolean | null;
+  status?: "passed" | "failed" | "not_evaluable";
+  coverage?: number;
+  not_evaluable_reason?: string | null;
+  not_evaluable_criteria?: string[];
+  criteria_results?: unknown[];
+  compliance_flags?: unknown[];
+  [key: string]: unknown;
+}
+
 /** Response shape of POST /qa/score. */
 export interface QAScoreResponse {
-  qa: {
-    overall_qa_score?: number | null;
-    passed?: boolean;
-    criteria_results?: unknown[];
-    compliance_flags?: unknown[];
-    [key: string]: unknown;
-  };
+  qa: QaAssessment;
   timestamp: string;
 }
 

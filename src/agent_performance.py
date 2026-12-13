@@ -44,6 +44,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from .core.models import Segment
+from .core.turns import signed_sentiment, speaker_role
 from .llm.schemas import (
     AgentMetrics,
     CallAgentPerformance,
@@ -181,30 +182,15 @@ def _get_speaker(seg: dict[str, Any] | Segment) -> str:
     return str(getattr(seg, "speaker", None) or "UNKNOWN")
 
 
-def _normalize_role(speaker: str, role_map: dict[str, str] | None) -> str:
-    if role_map and speaker in role_map:
-        return role_map[speaker].lower()
-    low = speaker.lower()
-    if "agent" in low or "handläggare" in low:
-        return "agent"
-    if "customer" in low or "kund" in low or "caller" in low:
-        return "customer"
-    return "unknown"
-
-
 def _hash_for_cache(
     segments: list[dict[str, Any] | Segment],
     role_map: dict[str, str] | None,
     sentiment_sig: str | None,
 ) -> str:
-    """Stable short hash for lru_cache / future redis key."""
-    payload_parts: list[str] = []
-    for s in segments:
-        payload_parts.append(f"{_get_speaker(s)}:{_get_text(s)[:80]}")
-    role_str = json.dumps(role_map or {}, sort_keys=True)
-    sent_str = sentiment_sig or ""
-    raw = "|".join(payload_parts) + "::" + role_str + "::" + sent_str
-    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+    """Hash every metric input, including late turns and speaking durations."""
+    turns = [(_get_speaker(s), _get_text(s), _segment_duration(s)) for s in segments]
+    raw = json.dumps((turns, role_map or {}, sentiment_sig), sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
 # -----------------------------------------------------------------------------
@@ -221,7 +207,7 @@ def compute_talk_ratios(
     total_cust = 0.0
     for seg in segments or []:
         dur = _segment_duration(seg)
-        role = _normalize_role(_get_speaker(seg), role_map)
+        role = speaker_role(_get_speaker(seg), role_map)
         if role == "agent":
             total_agent += dur
         elif role == "customer":
@@ -250,7 +236,7 @@ def compute_question_density(
     cust_turns = 0
     for seg in segments or []:
         text = _get_text(seg).lower()
-        role = _normalize_role(_get_speaker(seg), role_map)
+        role = speaker_role(_get_speaker(seg), role_map)
         q_count = text.count("?") + sum(
             1 for w in ("vad", "hur", "varför", "kan du", "får jag", "skulle du") if w in text
         )
@@ -276,7 +262,7 @@ def compute_lexical_formality(
     agent_texts = [
         _get_text(seg).lower()
         for seg in (segments or [])
-        if _normalize_role(_get_speaker(seg), role_map) == "agent"
+        if speaker_role(_get_speaker(seg), role_map) == "agent"
     ]
     if not agent_texts:
         return 0.5
@@ -298,25 +284,12 @@ def compute_sentiment_variance(
         return 0.0
     agent_scores: list[float] = []
     for i, seg in enumerate(segments):
-        role = _normalize_role(_get_speaker(seg), role_map)
+        role = speaker_role(_get_speaker(seg), role_map)
         if role != "agent":
             continue
-        sres = sentiment_results[i] if i < len(sentiment_results) else {}
-        # normalize label to -1/0/+1
-        label = str(sres.get("label", "")).lower()
-        if label in ("negativ", "negative", "neg"):
-            sc = -1.0
-        elif label in ("positiv", "positive", "pos"):
-            sc = 1.0
-        else:
-            sc = 0.0
-        # weight by score if present
-        conf = sres.get("score", 0.7)
-        try:
-            conf = float(conf)
-        except (TypeError, ValueError):
-            conf = 0.7
-        agent_scores.append(sc * max(0.3, min(1.0, conf)))
+        score = signed_sentiment(sentiment_results[i])
+        if score is not None:
+            agent_scores.append(score)
     if len(agent_scores) < 2:
         return 0.0
     mean = sum(agent_scores) / len(agent_scores)
@@ -335,7 +308,7 @@ def compute_intervention_count(
     count = 0
     prev_role = None
     for seg in segments or []:
-        role = _normalize_role(_get_speaker(seg), role_map)
+        role = speaker_role(_get_speaker(seg), role_map)
         text = _get_text(seg)
         if prev_role == "customer" and role == "agent":
             # potential cut-in or normal response; count as intervention if customer turn was "heated"
@@ -364,13 +337,13 @@ def compute_empathy_and_deescalation(
     sent_map = {}
     if sentiment_results and len(sentiment_results) == len(segments):
         for i, sr in enumerate(sentiment_results):
-            label = str(sr.get("label", "")).lower()
-            sc = -1.0 if "neg" in label else (1.0 if "pos" in label else 0.0)
-            sent_map[i] = sc
+            score = signed_sentiment(sr)
+            if score is not None:
+                sent_map[i] = score
 
     prev_cust_neg_idx: int | None = None
     for i, seg in enumerate(segments or []):
-        role = _normalize_role(_get_speaker(seg), role_map)
+        role = speaker_role(_get_speaker(seg), role_map)
         text = _get_text(seg).lower()
         if role == "customer":
             if sent_map.get(i, 0) < -0.3:
@@ -388,8 +361,10 @@ def compute_empathy_and_deescalation(
                 empathy_hits += 1
             # check recovery in next 1-2 customer turns
             for j in range(i + 1, min(i + 3, len(segments))):
-                if _normalize_role(_get_speaker(segments[j]), role_map) == "customer":
-                    next_sc = sent_map.get(j, 0)
+                if speaker_role(_get_speaker(segments[j]), role_map) == "customer":
+                    if j not in sent_map:
+                        break
+                    next_sc = sent_map[j]
                     if next_sc > -0.2:  # recovery
                         recovery_scores.append(1.0)
                     elif next_sc < -0.4:
@@ -421,7 +396,7 @@ def compute_compliance_flags(
     # 1. Missing greeting in first agent turn
     first_agent_text = ""
     for seg in segments:
-        if _normalize_role(_get_speaker(seg), role_map) == "agent":
+        if speaker_role(_get_speaker(seg), role_map) == "agent":
             first_agent_text = _get_text(seg).lower()
             break
     if first_agent_text and not any(g in first_agent_text for g in GREETING_KEYWORDS):
@@ -432,11 +407,11 @@ def compute_compliance_flags(
     has_any_empathy = any(
         any(m in _get_text(seg).lower() for m in EMPATHY_MARKERS)
         for seg in segments
-        if _normalize_role(_get_speaker(seg), role_map) == "agent"
+        if speaker_role(_get_speaker(seg), role_map) == "agent"
     )
     has_frustration = False
     for seg in segments:
-        if _normalize_role(_get_speaker(seg), role_map) == "customer" and any(
+        if speaker_role(_get_speaker(seg), role_map) == "customer" and any(
             w in _get_text(seg).lower()
             for w in ("arg", "frustr", "inte bra", "fel", "funkar inte", "vänta")
         ):
@@ -488,6 +463,7 @@ def compute_call_agent_performance(
         zero_cust = CustomerMetrics(
             talk_ratio=0.5,
             sentiment_slope=0.0,
+            sentiment_observations=0,
             frustration_peaks=0,
             question_count=0,
             resolution_indicators=0.0,
@@ -503,7 +479,7 @@ def compute_call_agent_performance(
         segments,
         role_map,
         (
-            json.dumps(sentiment_results or [], default=str, ensure_ascii=False)[:256]
+            json.dumps(sentiment_results, default=str, ensure_ascii=False)
             if sentiment_results
             else None
         ),
@@ -543,12 +519,13 @@ def compute_call_agent_performance(
     slope = 0.0
     frust = 0
     res_ind = 0.0
+    cust_scores = []
     if sentiment_results and len(sentiment_results) == len(segments):
-        cust_scores = []
         for i, sr in enumerate(sentiment_results):
-            if _normalize_role(_get_speaker(segments[i]), role_map) == "customer":
-                lab = str(sr.get("label", "")).lower()
-                sc = -1.0 if "neg" in lab else (1.0 if "pos" in lab else 0.0)
+            if speaker_role(_get_speaker(segments[i]), role_map) == "customer":
+                sc = signed_sentiment(sr)
+                if sc is None:
+                    continue
                 cust_scores.append(sc)
                 if sc < -0.6:
                     frust += 1
@@ -558,7 +535,7 @@ def compute_call_agent_performance(
         last_cust_texts = [
             _get_text(segments[i]).lower()
             for i in range(len(segments) - 1, -1, -1)
-            if _normalize_role(_get_speaker(segments[i]), role_map) == "customer"
+            if speaker_role(_get_speaker(segments[i]), role_map) == "customer"
         ][:2]
         res_hits = sum(1 for t in last_cust_texts for m in RESOLUTION_MARKERS if m in t)
         res_ind = min(1.0, res_hits / 2.0)
@@ -566,6 +543,7 @@ def compute_call_agent_performance(
     cust_m = CustomerMetrics(
         talk_ratio=cust_talk,
         sentiment_slope=slope,
+        sentiment_observations=len(cust_scores),
         frustration_peaks=frust,
         question_count=int(
             qdens.get("customer_question_density", 0) * qdens.get("num_customer_turns", 1)

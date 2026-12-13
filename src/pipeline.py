@@ -36,7 +36,7 @@ class CallAnalysisPipeline:
     Args:
         sentiment_model: HuggingFace model for sentiment analysis.
         intent_backend: 'heuristic' or 'model' for intent classification.
-        diarization_backend: 'heuristic' or 'pyannote' for speaker diarization.
+        diarization_backend: 'heuristic', 'pyannote', or 'sherpa_onnx' for speaker diarization.
         hf_token: HuggingFace token (required for pyannote diarization).
         device: 'cpu', 'cuda', or 'auto'.
         profile: Sentiment profile (e.g., 'callcenter', 'default').
@@ -55,7 +55,8 @@ class CallAnalysisPipeline:
         self,
         sentiment_model: str = "cardiffnlp/twitter-xlm-roberta-base-sentiment",
         intent_backend: str = "heuristic",
-        diarization_backend: str = "heuristic",  # Kept for backward compatibility
+        diarization_backend: str
+        | None = None,  # Auto (pyannote if HF token, else heuristic) when None
         hf_token: str | None = None,
         device: str = "cpu",
         profile: str = "default",
@@ -81,7 +82,8 @@ class CallAnalysisPipeline:
     ) -> None:
         self.sentiment_model = sentiment_model
         self.intent_backend = intent_backend
-        self.diarization_backend = diarization_backend
+        self._explicit_diarization_backend = diarization_backend is not None
+        self.diarization_backend = diarization_backend or "heuristic"
         self.hf_token = hf_token
         self.device = device
         self.profile = profile
@@ -91,6 +93,8 @@ class CallAnalysisPipeline:
         self.asr_provider = asr_provider
         self.cloud_fallback_local = cloud_fallback_local
         self.use_mistral_llm = use_mistral_llm
+        # A policy veto must survive profile defaults and length-based routing.
+        self.llm_blocked = False
         self.llm_model = llm_model
         self.deep_analysis = deep_analysis
         self.llm_api_key = llm_api_key
@@ -165,6 +169,7 @@ class CallAnalysisPipeline:
             llm_api_key=self.llm_api_key,
             groq_eu_residency=self.groq_eu_residency,
             qa_scorecard=self.qa_scorecard,
+            llm_blocked=self.llm_blocked,
         )
 
     def _run_fas4_enrichment(
@@ -186,6 +191,7 @@ class CallAnalysisPipeline:
                 pii_info["error"],
             )
             ctx = self._llm_context()
+            ctx.llm_blocked = True
             ctx.use_mistral_llm = False
             ctx.deep_analysis = False
             return run_fas4_enrichment(segments, results, ctx)
@@ -239,6 +245,13 @@ class CallAnalysisPipeline:
         # Living routing: YAML is prior. Explicit caller selection wins as the prior base;
         # segment-count trim/expand still applies so short calls stay lean.
         pre_selected = select_analyzers_runtime(prior, segment_count=n_segs)
+        ctx = self._llm_context()
+        if pii_log is not None and pii_log.error:
+            ctx.llm_blocked = True
+        # The judge runs before holistic checks and only supports these clients.
+        block_judge = ctx.llm_blocked or ctx.provider not in {"openrouter", "groq", "lmstudio"}
+        if block_judge:
+            pre_selected = [name for name in pre_selected if name != "llm_judge"]
 
         with span("run_analyzers", profile=self.profile):
             status.phase(
@@ -247,7 +260,7 @@ class CallAnalysisPipeline:
                 "Kör analyzer-registry",
                 segment_count=n_segs,
             )
-            skip_llm = should_use_any_llm(redacted_segments or [], self._llm_context())
+            skip_llm = should_use_any_llm(redacted_segments or [], ctx)
             allow_heur = getattr(self, "allow_heuristic_superseded", False)
             results = run_registry_analyzers(
                 redacted_segments,
@@ -268,6 +281,8 @@ class CallAnalysisPipeline:
             compliance_risk=results.get("compliance_risk"),
             predictive=results.get("predictive"),
         )
+        if block_judge:
+            runtime = [name for name in runtime if name != "llm_judge"]
         already = set(pre_selected or [])
         extras = [name for name in runtime if name not in already]
         if extras:
@@ -308,8 +323,31 @@ class CallAnalysisPipeline:
         from .analysis.deep_path import inject_unavailable_markers
 
         attach_aspect_platform(results)
-        deep_active = should_use_any_llm(redacted_segments or [], self._llm_context())
-        inject_unavailable_markers(results, deep_path_active=deep_active, llm_used=False)
+        inject_unavailable_markers(results, deep_path_active=skip_llm, llm_used=False)
+        diarization = getattr(transcript, "diarization", None)
+        if isinstance(diarization, dict) and (
+            diarization.get("backend") in {"heuristic", "failed"}
+            or diarization.get("speaker_assigned") is False
+        ):
+            backend_name = str(diarization.get("backend") or "unknown")
+            results["degradation"].setdefault("reasons", []).append(f"diarization:{backend_name}")
+        role_result = results.get("role")
+        if isinstance(role_result, dict) and redacted_segments:
+            roles = role_result.get("roles") or {}
+            if not isinstance(roles, dict) or any(
+                roles.get(seg.speaker) not in {"agent", "customer"} for seg in redacted_segments
+            ):
+                results["degradation"].setdefault("reasons", []).append("role:unknown")
+        sentiment = results.get("sentiment")
+        if isinstance(sentiment, list) and any(
+            isinstance(row, dict) and row.get("fallback") for row in sentiment
+        ):
+            results["degradation"].setdefault("reasons", []).append("sentiment:unavailable")
+
+        from .core.word_turns import build_word_turns
+
+        role_map = role_result.get("roles") if isinstance(role_result, dict) else None
+        results["word_turns"] = build_word_turns(redacted_segments, role_map=role_map)
 
         return redacted_segments, results, pii_log
 
@@ -359,21 +397,23 @@ class CallAnalysisPipeline:
                     preprocess_mode=preprocess_mode,
                     profile=self.profile,
                 )
-                transcript = AsrRouter().transcribe(
-                    audio_path,
-                    provider=self.asr_provider,
-                    backend=self.asr_backend,
-                    model_name=self.asr_model,
-                    device=self.device,
-                    cloud_fallback_local=self.cloud_fallback_local,
-                    language=language,
-                    diarize=run_diarization,
-                    num_speakers=num_speakers,
-                    hotwords=hotwords,
-                    initial_prompt=initial_prompt,
-                    preprocess=preprocess,
-                    preprocess_mode=resolved_preprocess_mode,
-                )
+                transcribe_kwargs: dict[str, Any] = {
+                    "provider": self.asr_provider,
+                    "backend": self.asr_backend,
+                    "model_name": self.asr_model,
+                    "device": self.device,
+                    "cloud_fallback_local": self.cloud_fallback_local,
+                    "language": language,
+                    "diarize": run_diarization,
+                    "num_speakers": num_speakers,
+                    "hotwords": hotwords,
+                    "initial_prompt": initial_prompt,
+                    "preprocess": preprocess,
+                    "preprocess_mode": resolved_preprocess_mode,
+                }
+                if self.asr_provider == "local" and self._explicit_diarization_backend:
+                    transcribe_kwargs["diarization_backend"] = self.diarization_backend
+                transcript = AsrRouter().transcribe(audio_path, **transcribe_kwargs)
                 status.info(
                     "pipeline",
                     "transcribe",
@@ -452,26 +492,8 @@ class CallAnalysisPipeline:
         status = get_status_reporter()
         status.phase("pipeline", "analyze_segments", "Analyserar segment", count=len(segments))
 
-        # Convert segment dicts to Segment dataclasses
-        typed_segments = []
-        for s in segments:
-            try:
-                start = float(s.get("start", 0.0) or 0.0)
-                end = float(s.get("end", 0.0) or 0.0)
-            except (TypeError, ValueError):
-                start = 0.0
-                end = 0.0
-            typed_segments.append(
-                Segment(
-                    start=start,
-                    end=end,
-                    text=str(s.get("text", "")),
-                    speaker=s.get("speaker"),
-                    avg_confidence=s.get("avg_confidence"),
-                    confidence=s.get("confidence") or s.get("avg_confidence"),
-                    low_confidence=bool(s.get("low_confidence", False)),
-                )
-            )
+        # Convert segment dicts to Segment dataclasses preserving words, properties & metadata.
+        typed_segments = self._segments_from_dicts(segments)
 
         # --- Fas 4.4.1: Early PII Redaction (segments path, before analyzers/LLM) ---
         typed_segments, results, _pii_log = self._run_local_analysis(
@@ -502,9 +524,8 @@ class CallAnalysisPipeline:
     ) -> CallAnalysisReport:
         """Incremental / partial analysis path (streaming-friendly).
 
-        Runs local core analyzers on the current segment window, merges with
-        ``previous_results``, and optionally reconciles with holistic LLM when
-        ``reconcile=True`` (hangup / every N seconds).
+        Supply only new turns, with the previous report's results. At reconciliation
+        rerun redaction and analysis on the entire transcript, ignoring prior scores.
         """
         t0 = time.time()
         # Prefer slim local set for partial updates
@@ -517,37 +538,35 @@ class CallAnalysisPipeline:
             "compliance_risk",
             "role",
         ]
-        typed_segments: list[Segment] = []
-        for s in segments:
-            try:
-                start = float(s.get("start", 0.0) or 0.0)
-                end = float(s.get("end", 0.0) or 0.0)
-            except (TypeError, ValueError):
-                start = 0.0
-                end = 0.0
-            typed_segments.append(
-                Segment(
-                    start=start,
-                    end=end,
-                    text=str(s.get("text", "")),
-                    speaker=s.get("speaker"),
-                    avg_confidence=s.get("avg_confidence"),
-                    confidence=s.get("confidence") or s.get("avg_confidence"),
-                    low_confidence=bool(s.get("low_confidence", False)),
-                )
-            )
+        prior = previous_results or {}
+        state = prior.get("partial")
+        history = prior.get("partial_segments")
+        scope = (self.profile, self.customer_id, self.config_fingerprint)
+        incomplete = bool(prior) and not (
+            isinstance(state, dict)
+            and not state.get("incomplete")
+            and state.get("scope") == list(scope)
+            and isinstance(history, list)
+            and len(history) == state.get("segment_count")
+            and all(isinstance(row, dict) and isinstance(row.get("text"), str) for row in history)
+        )
+        previous = history if isinstance(history, list) and not incomplete else []
+        if reconcile and previous:
+            segments = [*previous, *segments]
+        typed_segments = self._segments_from_dicts(segments)
 
         typed_segments, results, _pii = self._run_local_analysis(
             typed_segments,
             selected_analyzers=partial_selected,
         )
 
-        merged = dict(previous_results or {})
+        # Never pass client-supplied QA, LLM output or routing decisions to enrichment.
+        merged: dict[str, Any] = {}
         for key, value in results.items():
             if key in {"aspect", "sentiment", "emotion", "intent", "negation"} and isinstance(
                 value, list
             ):
-                prev_raw = merged.get(key)
+                prev_raw = prior.get(key) if not reconcile and not incomplete else None
                 prev_list = prev_raw if isinstance(prev_raw, list) else []
                 merged[key] = list(prev_list) + list(value)
             else:
@@ -556,15 +575,22 @@ class CallAnalysisPipeline:
         from .analysis.aspect_platform import attach_aspect_platform
 
         attach_aspect_platform(merged)
+        incomplete = incomplete or bool(_pii and _pii.error)
+        accumulated = [] if reconcile else list(previous)
+        accumulated.extend(seg.to_dict() for seg in typed_segments)
+        # Keep transcript data out of partial metadata, which is also sent to job logs.
+        if not incomplete:
+            merged["partial_segments"] = accumulated
         merged["partial"] = {
             "incremental": True,
-            "segment_count": len(typed_segments),
+            "segment_count": len(accumulated),
+            "scope": list(scope),
+            "incomplete": incomplete,
             "reconciled": False,
         }
 
-        llm_raw = merged.get("llm")
-        llm_result: dict[str, Any] = llm_raw if isinstance(llm_raw, dict) else {}
-        if reconcile:
+        llm_result: dict[str, Any] = {}
+        if reconcile and not incomplete:
             reconciled = self.reconcile_partial_with_holistic(typed_segments, merged)
             llm_result = reconciled if isinstance(reconciled, dict) else {}
             merged["partial"]["reconciled"] = True
@@ -577,6 +603,23 @@ class CallAnalysisPipeline:
             proc_time=proc_time,
             diarization=None,
         )
+
+    @staticmethod
+    def _segments_from_dicts(segments: list[dict[str, Any]]) -> list[Segment]:
+        """Convert dict segments to Segment dataclasses while preserving all metadata."""
+        typed_segments: list[Segment] = []
+        for s in segments:
+            try:
+                start = float(s.get("start", 0.0) or 0.0)
+                end = float(s.get("end", 0.0) or 0.0)
+            except (TypeError, ValueError):
+                start = 0.0
+                end = 0.0
+            normalized = dict(s)
+            normalized["start"] = start
+            normalized["end"] = end
+            typed_segments.append(Segment.from_dict(normalized))
+        return typed_segments
 
     def reconcile_partial_with_holistic(
         self,

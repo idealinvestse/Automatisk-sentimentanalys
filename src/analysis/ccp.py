@@ -96,6 +96,9 @@ def evaluate_deep_path_ccps(
         if not isinstance(sent, list) or len(sent) == 0:
             sanity_ok = False
             sanity_detail = "Sentiment missing or empty — core local path required before LLM"
+        elif any(isinstance(row, dict) and row.get("fallback") for row in sent):
+            sanity_ok = False
+            sanity_detail = "Sentiment model unavailable"
         elif isinstance(sent, list) and sent:
             labels = [s.get("label") if isinstance(s, dict) else None for s in sent]
             if all(label is None for label in labels):

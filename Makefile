@@ -68,12 +68,14 @@ test-api:  ## Run API tests with coverage (≥90% on src/api)
 		tests/test_batch.py \
 		tests/test_status_api.py \
 		tests/test_call_store.py \
+		tests/test_customer_profiles.py \
 		tests/test_ready_and_degradation.py \
 		tests/test_llm_profiles_api.py \
 		tests/test_api_auth_matrix.py \
 		tests/test_api_cors.py \
 		tests/contracts/test_api_error_contract.py \
 		tests/contracts/test_openapi_snapshot.py \
+		tests/contracts/test_openapi_webui_snapshot.py \
 		-q --cov=src/api --cov-report=term-missing --cov-fail-under=90
 
 lint:  ## Run ruff linting

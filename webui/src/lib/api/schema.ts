@@ -2686,6 +2686,14 @@ export interface components {
             roles?: {
                 [key: string]: string;
             };
+            /** Role Support */
+            role_support?: {
+                [key: string]: number;
+            };
+            /** Role Sources */
+            role_sources?: {
+                [key: string]: string;
+            };
             /** Talk Ratios */
             talk_ratios?: {
                 [key: string]: number;

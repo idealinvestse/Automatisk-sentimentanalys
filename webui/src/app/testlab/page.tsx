@@ -5,6 +5,7 @@ import { useMutation } from "@tanstack/react-query";
 import { FlaskConical, TriangleAlert } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
+import { QaResult } from "@/components/qa-score-panel";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -155,7 +156,6 @@ export default function TestLabPage() {
 
   const report = mutation.data;
   const sentimentLabels = report?.sentiment_results?.slice(0, 5).map((s) => s.label ?? "?") ?? [];
-  const qaScore = report?.results?.qa?.overall_qa_score;
   const actionableProblem = report?.llm?.actionable_summary?.problem;
   const serverSegments = Array.isArray(report?.segments) ? report.segments : [];
   let inputSegments: unknown[] = [];
@@ -371,9 +371,7 @@ export default function TestLabPage() {
                   Sentiment (första segment): {sentimentLabels.join(", ")}
                 </p>
               ) : null}
-              {qaScore !== undefined && qaScore !== null ? (
-                <p className="text-sm">QA-poäng: {qaScore}/100</p>
-              ) : null}
+              {report?.results?.qa && <QaResult qa={report.results.qa} />}
               {actionableProblem ? (
                 <div className="rounded-md bg-muted/50 p-3 text-sm">
                   <span className="font-medium">Problem: </span>

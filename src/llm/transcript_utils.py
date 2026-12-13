@@ -7,6 +7,7 @@ import json
 from typing import Any, cast
 
 from ..core.models import Segment
+from ..core.turns import speaker_role
 
 
 def build_role_labeled_transcript(
@@ -33,13 +34,7 @@ def build_role_labeled_transcript(
         if not text:
             continue
 
-        role = "UNKNOWN"
-        if role_map and speaker in role_map:
-            role = str(role_map[speaker]).upper()
-        elif speaker and "agent" in str(speaker).lower():
-            role = "AGENT"
-        elif speaker and "customer" in str(speaker).lower():
-            role = "CUSTOMER"
+        role = speaker_role(speaker, role_map).upper()
 
         prefix = f"[{role}]" if role != "UNKNOWN" else f"[{speaker}]"
         timing = ""

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -121,3 +122,55 @@ def test_llm_profiles_require_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
     assert denied.json()["error_code"] == "unauthorized"
     ok = client.get("/llm/providers", headers={"X-API-Key": "secret"})
     assert ok.status_code == 200
+
+
+def test_llm_providers_lmstudio_reachable_when_client_resolves() -> None:
+    client = TestClient(create_app())
+
+    class _Status:
+        loaded_context = 70000
+        reasoning_default = "off"
+
+        def to_dict(self) -> dict:
+            return {"loaded_context": 70000, "reasoning_default": "off"}
+
+    class _Client:
+        requested_context = 70000
+
+        def model_status(self, model: str) -> _Status:
+            return _Status()
+
+    resolved = SimpleNamespace(client=_Client(), model="qwen")
+    with (
+        patch(
+            "src.api.routers.llm_profiles.list_configured_providers",
+            return_value={"lmstudio": True},
+        ),
+        patch("src.llm.client_factory.resolve_llm_client", return_value=resolved),
+    ):
+        response = client.get("/llm/providers")
+    assert response.status_code == 200
+    lmstudio = response.json()["lmstudio"]
+    assert lmstudio["reachable"] is True
+    assert lmstudio["context_ready"] is True
+    assert lmstudio["reasoning_ready"] is True
+    assert lmstudio["ready"] is True
+    assert lmstudio["requested_context"] == 70000
+
+
+def test_llm_providers_lmstudio_unavailable_when_client_missing() -> None:
+    client = TestClient(create_app())
+    resolved = SimpleNamespace(client=None, model="qwen")
+    with (
+        patch(
+            "src.api.routers.llm_profiles.list_configured_providers",
+            return_value={"lmstudio": False},
+        ),
+        patch("src.llm.client_factory.resolve_llm_client", return_value=resolved),
+    ):
+        response = client.get("/llm/providers")
+    assert response.status_code == 200
+    lmstudio = response.json()["lmstudio"]
+    assert lmstudio["reachable"] is False
+    assert lmstudio["ready"] is False
+    assert lmstudio["error_code"] == "lmstudio_unavailable"

@@ -8,13 +8,37 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { EmptyState } from "@/components/empty-state";
-import { apiClient, ApiError, type QAScoreResponse } from "@/lib/api/client";
+import { apiClient, ApiError, type QaAssessment } from "@/lib/api/client";
 import { notifyApiError } from "@/lib/notify";
 import type { RealCall } from "@/lib/real-data";
 
+export function QaResult({ qa }: { qa?: QaAssessment | null }) {
+  if (!qa) return <p className="text-sm text-muted-foreground">Ingen bedömning ännu</p>;
+  if (qa.status === "not_evaluable" || qa.overall_qa_score == null) {
+    const reason = qa.not_evaluable_reason === "no_agent_turns"
+      ? "Ingen agent kunde identifieras."
+      : qa.not_evaluable_reason === "qa_error"
+        ? "Analysen misslyckades."
+        : "Tillräckligt underlag saknas.";
+    return <p className="text-sm"><strong>Ej bedömbart</strong> · {reason}</p>;
+  }
+  return (
+    <div className="space-y-1">
+      <p className="text-lg font-semibold tabular-nums">QA-poäng {qa.overall_qa_score}/100</p>
+      {qa.passed != null && (
+        <Badge variant={qa.passed ? "success" : "warning"}>{qa.passed ? "Godkänd" : "Underkänd"}</Badge>
+      )}
+      {qa.coverage != null && (
+        <p className="text-xs text-muted-foreground">
+          Bedömd andel av kriteriernas vikt {Math.round(100 * qa.coverage)} %
+        </p>
+      )}
+    </div>
+  );
+}
+
 export function QaScorePanel({ reports }: { reports: RealCall[] }) {
   const [selectedId, setSelectedId] = useState<string>("");
-  const [apiResult, setApiResult] = useState<QAScoreResponse | null>(null);
 
   const effectiveId = selectedId || reports[0]?.transcript.id || "";
   const selected = useMemo(
@@ -22,18 +46,16 @@ export function QaScorePanel({ reports }: { reports: RealCall[] }) {
     [reports, effectiveId],
   );
 
-  const pipelineScore = selected?.report.results?.qa?.overall_qa_score ?? null;
 
   const mutation = useMutation({
     mutationFn: async () => {
       if (!selected) throw new ApiError("Välj ett samtal");
-      return apiClient.getQaScore(selected.transcript.segments);
+      return { id: effectiveId, result: await apiClient.getQaScore(selected.transcript.segments) };
     },
-    onSuccess: (data) => setApiResult(data),
     onError: (err) => notifyApiError(err, "QA-score: "),
   });
 
-  const apiScore = apiResult?.qa?.overall_qa_score ?? null;
+  const apiResult = mutation.data?.id === effectiveId ? mutation.data.result : null;
 
   return (
     <Card>
@@ -66,7 +88,7 @@ export function QaScorePanel({ reports }: { reports: RealCall[] }) {
                   value={effectiveId}
                   onChange={(e) => {
                     setSelectedId(e.target.value);
-                    setApiResult(null);
+                    mutation.reset();
                   }}
                 >
                   {reports.map((r) => (
@@ -91,22 +113,13 @@ export function QaScorePanel({ reports }: { reports: RealCall[] }) {
                 <div className="mb-1 flex items-center gap-2 text-xs text-muted-foreground">
                   Pipeline <Badge variant="outline">analyze_pipeline</Badge>
                 </div>
-                <p className="text-2xl font-semibold tabular-nums">
-                  {pipelineScore == null ? "—" : Math.round(Number(pipelineScore))}
-                </p>
+                <QaResult qa={selected?.report.results?.qa} />
               </div>
               <div className="rounded-lg border border-border p-3">
                 <div className="mb-1 flex items-center gap-2 text-xs text-muted-foreground">
                   API <Badge variant="outline">/qa/score</Badge>
                 </div>
-                <p className="text-2xl font-semibold tabular-nums">
-                  {apiScore == null ? "—" : Math.round(Number(apiScore))}
-                </p>
-                {apiResult?.qa?.passed != null ? (
-                  <Badge variant={apiResult.qa.passed ? "success" : "warning"} className="mt-2">
-                    {apiResult.qa.passed ? "Godkänd" : "Ej godkänd"}
-                  </Badge>
-                ) : null}
+                <QaResult qa={apiResult?.qa} />
               </div>
             </div>
           </>

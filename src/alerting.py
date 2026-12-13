@@ -498,17 +498,29 @@ def run_alerts_on_results(
         traj = llm["trajectory"]
         signals["customer_sentiment"] = traj.get("customer_sentiment_slope", 0)
         signals["escalation_risk"] = 0.8 if traj.get("escalation_events") else 0.2
-    # From agent
+    # From role + agent
+    role_res = results.get("role")
+    has_identified_agent = True
+    if isinstance(role_res, dict) and "num_agent_turns" in role_res:
+        has_identified_agent = int(role_res.get("num_agent_turns") or 0) > 0
     ap = results.get("agent_performance", {}).get("agent", {})
-    if ap:
+    if ap and has_identified_agent:
         signals["agent_empathy"] = ap.get("empathy_score", 0.5)
         signals["talk_listen_ratio"] = ap.get("talk_listen_ratio", 1.0)
-    # From qa
+    # From qa (never alert from not_evaluable QA)
     qa = results.get("qa") or results.get("compliance_qa") or {}
     if qa:
-        signals["qa_passed"] = qa.get("passed", True)
-        signals["qa_risk"] = qa.get("risk_level", "low")
-        signals["qa_overall_score"] = qa.get("overall_qa_score", 100)
+        qa_status = qa.get("status")
+        qa_passed = qa.get("passed")
+        if qa_status == "not_evaluable" or qa_passed is None:
+            signals["qa_status"] = "not_evaluable"
+            signals["qa_risk"] = "unknown"
+        else:
+            signals["qa_status"] = qa_status or ("passed" if qa_passed else "failed")
+            signals["qa_passed"] = qa_passed
+            signals["qa_risk"] = qa.get("risk_level", "low")
+            if qa.get("overall_qa_score") is not None:
+                signals["qa_overall_score"] = qa["overall_qa_score"]
     # From insights / root
     if "root_cause" in llm:
         signals["has_unresolved_root"] = llm["root_cause"].get("customer_unresolved", False)

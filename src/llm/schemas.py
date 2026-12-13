@@ -625,7 +625,11 @@ class PiiRedactionEvent(BaseModel):
     type: str = Field(
         ..., description="personnummer | email | phone | credit_card | address | name | other"
     )
-    original: str = Field(..., description="The original matched text (truncated for log safety).")
+    original: str | None = Field(
+        default=None,
+        exclude=True,
+        description="Legacy optional field; excluded from serialization so raw PII is never exposed.",
+    )
     replacement: str = Field(..., description="The token used, e.g. [REDACTED_PNR]")
     segment_index: int | None = Field(None, description="Index in the segment list.")
     char_start: int | None = Field(None)
@@ -657,9 +661,9 @@ class PiiRedactionLog(BaseModel):
         "skip when this is non-None to avoid leaking unredacted PII (GDPR safety).",
     )
     timestamp: str = Field(
-        default_factory=lambda: __import__("datetime")
-        .datetime.now(__import__("datetime").timezone.utc)
-        .isoformat()
+        default_factory=lambda: (
+            __import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat()
+        )
     )
 
 
@@ -712,8 +716,10 @@ class CustomerMetrics(BaseModel):
         ..., ge=0.0, le=1.0, description="Customer's share of total speaking time."
     )
     sentiment_slope: float = Field(
-        0.0, description="Rough delta: end sentiment - start sentiment for customer (-1 to +1)."
+        0.0,
+        description="Last minus first valid customer polarity (-2 to +2). Requires two observations.",
     )
+    sentiment_observations: int = Field(0, ge=0, description="Valid customer sentiment turns.")
     frustration_peaks: int = Field(
         0, ge=0, description="Number of high-negativity spikes detected."
     )

@@ -31,6 +31,7 @@ import type {
 import type {
   DemoTranscript,
 } from "@/lib/demo-transcripts";
+import { averageQa } from "@/lib/mock-data";
 import type { CallRow, RiskLevel, SentimentLabel } from "@/lib/mock-data";
 
 const SENTIMENT_SCORE_MAP: Record<string, number> = {
@@ -254,14 +255,14 @@ export function extractEmotionTimeline(
 
 export interface QaCriterion {
   criterion: string;
-  passed: boolean;
-  score: number;
+  passed: boolean | null;
+  score: number | null;
   evidence: string;
 }
 
 export interface CallQa {
-  score: number;
-  passed: boolean;
+  score: number | null;
+  passed: boolean | null;
   riskLevel: RiskLevel;
   complianceFlags: string[];
   criteria: QaCriterion[];
@@ -275,16 +276,16 @@ export function extractQa(report: PipelineReport): CallQa | null {
   const criteriaRaw = Array.isArray(qa.criteria_results) ? qa.criteria_results : [];
   const criteria: QaCriterion[] = criteriaRaw.map((c) => ({
     criterion: String(c?.description ?? c?.id ?? ""),
-    passed: Boolean(c?.passed ?? false),
-    score: Number(c?.score ?? 0) * 100,
+    passed: c?.status === "not_evaluable" ? null : (c?.passed ?? null),
+    score: c?.score == null || c.status === "not_evaluable" ? null : Number(c.score) * 100,
     evidence: Array.isArray(c?.evidence) ? c.evidence.join("; ") : String(c?.evidence ?? ""),
   }));
 
   const complianceFlags = Array.isArray(qa.compliance_flags) ? qa.compliance_flags.map(String) : [];
 
   return {
-    score: Number(qa.overall_qa_score ?? 0),
-    passed: Boolean(qa.passed ?? false),
+    score: typeof qa.overall_qa_score === "number" ? qa.overall_qa_score : null,
+    passed: typeof qa.passed === "boolean" ? qa.passed : null,
     riskLevel: riskLevelFromQa(report),
     complianceFlags,
     criteria,
@@ -623,7 +624,7 @@ export function buildCallDetail({ transcript, report }: RealCall): RealCallDetai
   const evidenceQuotes: string[] = [];
   if (qa) {
     for (const c of qa.criteria) {
-      if (c.evidence && c.evidence.length > 0) evidenceQuotes.push(c.evidence);
+      if (c.passed !== null && c.evidence && c.evidence.length > 0) evidenceQuotes.push(c.evidence);
     }
   }
   for (const a of alerts) {
@@ -669,7 +670,7 @@ export function buildCallDetail({ transcript, report }: RealCall): RealCallDetai
 /** Map one real pipeline report (+ its source transcript metadata) to a CallRow. */
 export function reportToCallRow({ transcript, report }: RealCall): CallRow {
   const overall = getOverallSentiment(report);
-  const qa = report.results?.qa as { overall_qa_score?: number | null; passed?: boolean } | undefined;
+  const qa = extractQa(report);
   const alerts = report.results?.alerts;
   const alertCount = Array.isArray(alerts) ? alerts.length : 0;
 
@@ -683,7 +684,7 @@ export function reportToCallRow({ transcript, report }: RealCall): CallRow {
     riskLevel: riskLevelFromQa(report),
     alertCount,
     qaPassed: qa?.passed ?? null,
-    qaScore: qa?.overall_qa_score ?? null,
+    qaScore: qa?.score ?? null,
     durationS: transcript.meta.duration_s,
     timestamp: new Date().toISOString(),
   };
@@ -706,10 +707,10 @@ export interface RiskMetrics {
 
 export interface ExecutiveKpis {
   totalCalls: number;
-  avgQaScore: number;
+  avgQaScore: number | null;
   avgSentiment: number;
   totalAlerts: number;
-  qaPassRate: number;
+  qaPassRate: number | null;
   avgChurnRisk: number;
   avgEscalationRisk: number;
   avgSatisfaction: number;
@@ -720,7 +721,7 @@ export interface ExecutiveKpis {
 export interface AgentBenchmark {
   agent: string;
   calls: number;
-  avgQaScore: number;
+  avgQaScore: number | null;
   avgSentiment: number;
   avgEmpathy: number | null;
   alertCount: number;
@@ -732,7 +733,7 @@ export interface ExecutiveSummary {
   agentBenchmarks: AgentBenchmark[];
   riskDistribution: Record<string, number>;
   topAlertRules: { ruleId: string; count: number }[];
-  categoryBreakdown: { category: string; calls: number; avgSentiment: number; avgQa: number }[];
+  categoryBreakdown: { category: string; calls: number; avgSentiment: number; avgQa: number | null }[];
 }
 
 /** Extract risk metrics from a pipeline report. */
@@ -752,10 +753,10 @@ export function aggregateExecutiveSummary(calls: RealCall[]): ExecutiveSummary {
     return {
       kpis: {
         totalCalls: 0,
-        avgQaScore: 0,
+        avgQaScore: null,
         avgSentiment: 0,
         totalAlerts: 0,
-        qaPassRate: 0,
+        qaPassRate: null,
         avgChurnRisk: 0,
         avgEscalationRisk: 0,
         avgSatisfaction: 0,
@@ -770,7 +771,7 @@ export function aggregateExecutiveSummary(calls: RealCall[]): ExecutiveSummary {
   }
 
   const rows = reportsToCallRows(calls);
-  const qaScores = rows.map((r) => r.qaScore ?? 0);
+  const assessed = rows.filter((r) => r.qaPassed !== null);
   const sentiments = rows.map((r) => r.sentimentScore);
   const allAlerts = collectAllAlerts(calls);
 
@@ -827,14 +828,14 @@ export function aggregateExecutiveSummary(calls: RealCall[]): ExecutiveSummary {
     agentBenchmarks.push({
       agent,
       calls: agentCalls.length,
-      avgQaScore: agentRows.reduce((s, r) => s + (r.qaScore ?? 0), 0) / agentRows.length,
+      avgQaScore: averageQa(agentRows),
       avgSentiment: agentRows.reduce((s, r) => s + r.sentimentScore, 0) / agentRows.length,
       avgEmpathy: empathyScores.length > 0 ? empathyScores.reduce((s, v) => s + v, 0) / empathyScores.length : null,
       alertCount: agentRows.reduce((s, r) => s + r.alertCount, 0),
       avgChurnRisk: agentRisks.reduce((s, r) => s + r.churnRisk, 0) / agentRisks.length,
     });
   }
-  agentBenchmarks.sort((a, b) => b.avgQaScore - a.avgQaScore);
+  agentBenchmarks.sort((a, b) => (b.avgQaScore ?? -1) - (a.avgQaScore ?? -1));
 
   // Category breakdown
   const byCategory = new Map<string, RealCall[]>();
@@ -850,16 +851,16 @@ export function aggregateExecutiveSummary(calls: RealCall[]): ExecutiveSummary {
       category,
       calls: catCalls.length,
       avgSentiment: catRows.reduce((s, r) => s + r.sentimentScore, 0) / catRows.length,
-      avgQa: catRows.reduce((s, r) => s + (r.qaScore ?? 0), 0) / catRows.length,
+      avgQa: averageQa(catRows),
     };
   });
 
-  const qaPassRate = rows.filter((r) => r.qaPassed === true).length / rows.length;
+  const qaPassRate = assessed.length ? assessed.filter((r) => r.qaPassed).length / assessed.length : null;
 
   return {
     kpis: {
       totalCalls: calls.length,
-      avgQaScore: qaScores.reduce((s, v) => s + v, 0) / qaScores.length,
+      avgQaScore: averageQa(rows),
       avgSentiment: sentiments.reduce((s, v) => s + v, 0) / sentiments.length,
       totalAlerts: allAlerts.length,
       qaPassRate,

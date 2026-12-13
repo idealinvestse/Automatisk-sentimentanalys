@@ -55,8 +55,8 @@ def map_deepgram_response(data: dict[str, Any]) -> list[Segment]:
     if not text and not words:
         return []
 
-    start = words[0].start if words else 0.0
-    end = words[-1].end if words else 0.0
+    start = float(words[0].start) if words and words[0].start is not None else 0.0
+    end = float(words[-1].end) if words and words[-1].end is not None else 0.0
     avg_conf = sum(w.prob for w in words) / len(words) if words else None
     confidence = avg_conf
     low_confidence = avg_conf is not None and avg_conf < _LOW_CONFIDENCE_THRESHOLD

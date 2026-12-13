@@ -114,9 +114,9 @@ export default function ExecutivePage() {
             <KpiCard
               icon={Gauge}
               label="Snitt QA"
-              value={summary.kpis.avgQaScore.toFixed(1)}
-              hint={`${pct(summary.kpis.qaPassRate)} godkända`}
-              tone={summary.kpis.avgQaScore >= 70 ? "success" : "destructive"}
+              value={summary.kpis.avgQaScore?.toFixed(1) ?? "-"}
+              hint={summary.kpis.qaPassRate === null ? undefined : `${pct(summary.kpis.qaPassRate)} godkända`}
+              tone={summary.kpis.avgQaScore === null ? undefined : summary.kpis.avgQaScore >= 70 ? "success" : "destructive"}
             />
             <KpiCard
               icon={TrendingUp}
@@ -215,7 +215,7 @@ export default function ExecutivePage() {
                     </div>
                     <div className="flex items-center gap-3">
                       <span className="text-xs tabular-nums text-muted-foreground">
-                        QA {cat.avgQa.toFixed(0)}
+                        QA {cat.avgQa?.toFixed(0) ?? "-"}
                       </span>
                       <Badge
                         variant={cat.avgSentiment >= 0 ? "success" : "destructive"}
@@ -268,7 +268,7 @@ export default function ExecutivePage() {
                           </div>
                         </td>
                         <td className="py-2 pr-4 tabular-nums">{agent.calls}</td>
-                        <td className="py-2 pr-4 tabular-nums">{agent.avgQaScore.toFixed(1)}</td>
+                        <td className="py-2 pr-4 tabular-nums">{agent.avgQaScore?.toFixed(1) ?? "-"}</td>
                         <td className="py-2 pr-4 tabular-nums">
                           <SentimentBadge value={agent.avgSentiment} />
                         </td>

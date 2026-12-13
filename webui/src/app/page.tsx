@@ -88,9 +88,9 @@ export default function OverviewPage() {
             />
             <KpiCard
               label="QA-poäng"
-              value={`${Math.round(kpis.avgQaScore)}/100`}
+              value={kpis.avgQaScore === null ? "-" : `${Math.round(kpis.avgQaScore)}/100`}
               icon={ShieldCheck}
-              tone={kpis.avgQaScore >= 75 ? "success" : "warning"}
+              tone={kpis.avgQaScore === null ? undefined : kpis.avgQaScore >= 75 ? "success" : "warning"}
               hint="Genomsnitt"
             />
             <KpiCard

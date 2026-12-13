@@ -12,7 +12,7 @@ export interface AgentPerformanceRow {
   /** 0..1, derived from this agent's CallRows (always available). */
   avgSentiment: number;
   /** 0..100, derived from this agent's CallRows (always available). */
-  avgQaScore: number;
+  avgQaScore: number | null;
   alertCount: number;
   /** 0..1 empathy score from the Fas 4 /agent_performance aggregate, when available. */
   empathyScore: number | null;

@@ -2,34 +2,74 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import Any
 
 
+def _optional_finite_float(val: Any) -> float | None:
+    """Parse finite float values while preserving ``None`` and rejecting NaN/inf."""
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        parsed = float(val)
+    except (TypeError, ValueError):
+        return None
+    return parsed if math.isfinite(parsed) else None
+
+
 @dataclass
 class Word:
-    """Represents a single transcribed word with timestamp and confidence."""
+    """Represents a single transcribed word with optional timestamp and speaker provenance."""
 
-    start: float
-    end: float
-    word: str
+    start: float | None = None
+    end: float | None = None
+    word: str = ""
     prob: float = 0.0
+    speaker: str | None = None
+    speaker_confidence: float | None = None
+    speaker_source: str | None = None
+    speaker_reason: str | None = None
+    overlap: bool | None = None
+    overlap_speakers: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        res: dict[str, Any] = {
             "start": self.start,
             "end": self.end,
             "word": self.word,
             "prob": self.prob,
         }
+        if self.speaker is not None:
+            res["speaker"] = self.speaker
+        if self.speaker_confidence is not None:
+            res["speaker_confidence"] = self.speaker_confidence
+        if self.speaker_source is not None:
+            res["speaker_source"] = self.speaker_source
+        if self.speaker_reason is not None:
+            res["speaker_reason"] = self.speaker_reason
+        if self.overlap is not None:
+            res["overlap"] = self.overlap
+        if self.overlap_speakers:
+            res["overlap_speakers"] = list(self.overlap_speakers)
+        return res
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Word:
+        raw_prob = _optional_finite_float(data.get("prob"))
+        raw_overlap = data.get("overlap")
+        raw_overlap_speakers = data.get("overlap_speakers") or []
         return cls(
-            start=float(data.get("start", 0.0)),
-            end=float(data.get("end", 0.0)),
+            start=_optional_finite_float(data.get("start")),
+            end=_optional_finite_float(data.get("end")),
             word=str(data.get("word", "")),
-            prob=float(data.get("prob", 0.0)),
+            prob=raw_prob if raw_prob is not None else 0.0,
+            speaker=data.get("speaker"),
+            speaker_confidence=_optional_finite_float(data.get("speaker_confidence")),
+            speaker_source=data.get("speaker_source"),
+            speaker_reason=data.get("speaker_reason"),
+            overlap=bool(raw_overlap) if raw_overlap is not None else None,
+            overlap_speakers=[str(sp) for sp in raw_overlap_speakers if sp],
         )
 
 
@@ -49,6 +89,15 @@ class Segment:
     confidence: float | None = None
     low_confidence: bool = False
     properties: dict[str, Any] = field(default_factory=dict)
+    # Speaker diarization support/provenance (kept strictly distinct from ASR confidence).
+    speaker_confidence: float | None = None
+    speaker_source: str | None = None
+    speaker_reason: str | None = None
+    overlap: bool | None = None
+    overlap_speakers: list[str] = field(default_factory=list)
+    # Role inference support/provenance.
+    role_confidence: float | None = None
+    role_source: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         res: dict[str, Any] = {
@@ -68,12 +117,38 @@ class Segment:
             res["low_confidence"] = True
         if self.properties:
             res["properties"] = self.properties
+        if self.speaker_confidence is not None:
+            res["speaker_confidence"] = self.speaker_confidence
+        if self.speaker_source is not None:
+            res["speaker_source"] = self.speaker_source
+        if self.speaker_reason is not None:
+            res["speaker_reason"] = self.speaker_reason
+        if self.overlap is not None:
+            res["overlap"] = self.overlap
+        if self.overlap_speakers:
+            res["overlap_speakers"] = list(self.overlap_speakers)
+        if self.role_confidence is not None:
+            res["role_confidence"] = self.role_confidence
+        if self.role_source is not None:
+            res["role_source"] = self.role_source
         return res
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Segment:
         words_data = data.get("words", [])
         words = [Word.from_dict(w) for w in words_data] if words_data else []
+        raw_conf = data.get("confidence")
+        confidence = raw_conf if raw_conf is not None else data.get("avg_confidence")
+        raw_sp_conf = data.get("speaker_confidence")
+        speaker_confidence = float(raw_sp_conf) if raw_sp_conf is not None else None
+        raw_overlap = data.get("overlap")
+        overlap = bool(raw_overlap) if raw_overlap is not None else None
+        raw_overlap_speakers = data.get("overlap_speakers") or []
+        overlap_speakers = [str(sp) for sp in raw_overlap_speakers if sp]
+        raw_role_conf = data.get("role_confidence")
+        role_confidence = float(raw_role_conf) if raw_role_conf is not None else None
+        raw_props = data.get("properties")
+        properties = dict(raw_props) if isinstance(raw_props, dict) else {}
         return cls(
             start=float(data.get("start", 0.0)),
             end=float(data.get("end", 0.0)),
@@ -81,9 +156,16 @@ class Segment:
             words=words,
             speaker=data.get("speaker"),
             avg_confidence=data.get("avg_confidence"),
-            confidence=data.get("confidence") or data.get("avg_confidence"),
+            confidence=confidence,
             low_confidence=bool(data.get("low_confidence", False)),
-            properties=data.get("properties", {}),
+            properties=properties,
+            speaker_confidence=speaker_confidence,
+            speaker_source=data.get("speaker_source"),
+            speaker_reason=data.get("speaker_reason"),
+            overlap=overlap,
+            overlap_speakers=overlap_speakers,
+            role_confidence=role_confidence,
+            role_source=data.get("role_source"),
         )
 
 

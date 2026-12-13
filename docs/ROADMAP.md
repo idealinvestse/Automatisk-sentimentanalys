@@ -1,5 +1,11 @@
 # Roadmap & Current Status
 
+## December 2026 – speaker attribution
+
+P0–P2 have an initial implementation and synthetic regression tests. See
+[the evaluation plan](DIARIZATION_PLAN.md) for limitations. Real-call quality
+and production rollout remain unverified.
+
 This document provides a high-level overview of the project's maturity and future direction.
 
 ## Current Status (July 2026)
@@ -13,6 +19,14 @@ The project is an **operatörspilot under uppbyggnad** (v0.5.1-linje). Fas 4-bac
 ### Pilot direction (2026-09, decision owner: Oscar Delerud)
 
 Aktuell utvecklingsriktning är en **operatörspilot** (Läge A) på Windows 11/RTX 5070 12 GB: QA-stöd och coachning som primärnytta, kundorganisation identifierad från ljudfilens namn, lokal CUDA-ASR som baslinje och per-kundprofil valbar lokal/extern bearbetning med lokal artefaktpersistens. Fullständigt beslutsregister: [PILOT_RUNBOOK.md](PILOT_RUNBOOK.md) §0. Filnamnsformat, faktiska kundmappningar, leverantörsval, budget och retention är öppna beslut som blockerar skarp aktivering — inte dokumentation eller syntetisk verifiering. Implementationsstatus för kundstyrd bearbetning redovisas per etapp här i takt med att den landar.
+
+### Backendgranskning 2026-12-13
+
+Kundens LLM-spärr, cache för samtalsmått, status vid modellfel, talarroller
+och slutlig avstämning av delanalyser har regressionstester.
+Alla 500 befintliga valideringsrader återfinns i träningsfilen. Använd dem enbart
+för funktionstest. Nästa kvalitetssteg är en oberoende utvärdering per samtal och
+talarroll enligt [backendgranskningen](BACKEND_REVIEW_2026-12-13.md).
 
 ### Known Gaps / Deferred Items (v0.5.1)
 

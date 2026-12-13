@@ -74,6 +74,7 @@ def apply_llm_ceiling(pipe: CallAnalysisPipeline, policy: CustomerExecutionPolic
     """Apply the customer LLM ceiling; ``None`` leaves profile defaults intact."""
     if policy.llm_enabled is None:
         return
+    pipe.llm_blocked = not policy.llm_enabled
     if not policy.llm_enabled:
         pipe.use_mistral_llm = False
         pipe.deep_analysis = False

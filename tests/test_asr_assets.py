@@ -69,11 +69,16 @@ def test_ensure_torch_load_weights_compat_sets_default(monkeypatch: pytest.Monke
     assert calls[1].get("weights_only") is False
 
 
-def test_configure_hf_cache_sets_env(tmp_path):
-    configure_hf_cache(tmp_path)
+def test_configure_hf_cache_sets_env(tmp_path: Path) -> None:
+    """Set defaults without overriding an operator's existing cache."""
     import os
 
-    assert os.environ["HF_HOME"] == str(tmp_path.resolve())
+    with patch.dict(os.environ):
+        os.environ.pop("HF_HOME", None)
+        configure_hf_cache(tmp_path)
+        assert os.environ["HF_HOME"] == str(tmp_path.resolve())
+        configure_hf_cache(tmp_path / "other")
+        assert os.environ["HF_HOME"] == str(tmp_path.resolve())
 
 
 def test_install_asr_packages_skips_when_present(tmp_path):
@@ -159,6 +164,33 @@ def test_download_asr_models_whisperx(_mock_installed, mock_wx, _mock_site, tmp_
     report = download_asr_models(backends=["whisperx"], language="sv", hf_home=tmp_path)
     assert report.ok
     mock_wx.assert_called_once()
+
+
+def test_download_whisperx_preserves_kb_whisper_model() -> None:
+    import types
+    from unittest.mock import MagicMock
+
+    from src.install.asr_assets import _download_whisperx
+
+    fake_wx = types.ModuleType("whisperx")
+    fake_wx.load_model = MagicMock(return_value=object())  # type: ignore[attr-defined]
+    fake_wx.load_align_model = MagicMock(return_value=(object(), {}))  # type: ignore[attr-defined]
+
+    with (
+        patch.dict(sys.modules, {"whisperx": fake_wx}),
+        patch("src.install.asr_assets.ensure_torchaudio_audiometadata"),
+        patch("src.install.asr_assets.ensure_torch_load_weights_compat"),
+        patch("src.install.asr_assets.ensure_speechbrain_windows_compat"),
+    ):
+        _download_whisperx(
+            model_name="kb-whisper-large",
+            device="cpu",
+            language="sv",
+            progress=None,
+        )
+
+    assert fake_wx.load_model.call_args.args[0] == "KBLab/kb-whisper-large"
+    assert fake_wx.load_align_model.call_args.kwargs["language_code"] == "sv"
 
 
 @patch("src.install.asr_assets._ensure_interpreter_site_packages")

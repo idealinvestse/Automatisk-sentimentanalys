@@ -21,6 +21,7 @@ criteria:
     required: true
 
   - id: "empathy"
+    speaker_role: "agent"
     description: "Agent visar empati vid frustration eller negativa känslor"
     weight: 20
     detection_method: "hybrid"
@@ -40,6 +41,7 @@ criteria:
     prompt_hint: "Hitta löften som 'du får pengarna imorgon' utan täckning i process. Flagga som risk."
 
   - id: "closing"
+    speaker_role: "agent"
     description: "Agent avslutar samtalet korrekt med sammanfattning och fråga om mer hjälp"
     weight: 10
     detection_method: "rule-based"
@@ -58,6 +60,7 @@ criteria:
     prompt_hint: "Bedöm om tonen förblir serviceinriktad och inte blir defensiv/irriterad."
 
   - id: "documentation"
+    speaker_role: "agent"
     description: "Agent dokumenterar ärendet korrekt (omnämner case/ärendenummer eller anteckning)"
     weight: 10
     detection_method: "rule-based"

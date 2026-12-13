@@ -106,7 +106,7 @@ CI is the floor (fast, deterministic); release/staging covers what CI deliberate
 | L1 Unit | Isolated logic | `tests/test_*.py` (no ML load) | every change in that module |
 | L2 Registry/pipeline | Orchestration + deps | `test_analysis_registry`, `test_pipeline`, `test_insight02_deep_path` | analyzer/pipeline changes |
 | L3 Golden | Call-center domain regression | `test_callcenter_golden` + `tests/fixtures/callcenter_golden/` | profile/heuristic/pipeline changes |
-| L4 API contract | HTTP, auth, error shape | `test_api*`, `tests/contracts/` | API/schema changes |
+| L4 API contract | HTTP, auth, error shape | `test_api*`, `tests/contracts/` (OpenAPI + 401 inventory) | API/schema changes |
 | L5 Quality gates | Intent/analyzer F1, sentiment gate | `scripts/benchmark_*`, `eval_sentiment_gate` | corpus/heuristic/model changes |
 | L6 Webui | Routes + critical UI | Playwright `webui/e2e/` | webui changes |
 | L7 Heavy integration | Real ASR/audio | `@pytest.mark.audio` / `src.evaluate audio` | before release |
@@ -167,7 +167,7 @@ Never lower quality thresholds without documenting why in the PR; prefer growing
 
 ```bash
 make test                 # All tests
-make test-api             # API tests with coverage
+make test-api             # API tests with coverage (≥90% src/api; same files as CI api-test)
 pytest -m "not slow" -q   # Fast local loop
 python -m src.evaluate llm-quality
 ```

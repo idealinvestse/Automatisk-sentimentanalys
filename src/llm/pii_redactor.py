@@ -2,27 +2,14 @@
 
 Enhanced implementation for full early-pipeline privacy (before any local analyzers, LLM or persistence).
 
-Key upgrades for 4.4.1 (per UTVECKLINGSPLAN_Fas4... v1.1):
+Key upgrades for 4.4.1 (per UTVECKLINGSPLAN_Fas4... v1.1) and P0 hardening:
 - Runs EARLY in CallAnalysisPipeline (in analyze_audio and analyze_segments, right after transcription, before run_analyzers/LLM).
-- When profile llm.anonymize_before_llm=True: redacts text used for BOTH local analysis (sentiment, role, topics, etc.) AND LLM path. The final report.segments will contain redacted text.
-- Detailed, structured logging of EXACTLY what was redacted (type, original snippet, replacement, location). Attached as Pydantic PiiRedactionLog to results["pii_redaction"].
+- When profile llm.anonymize_before_llm=True: redacts text, word tokens, and segment properties used for BOTH local analysis (sentiment, role, topics, etc.) AND LLM path, as well as PII split across adjacent words or turns.
+- Structured audit logging exposes only type, replacement token, and offsets — never raw PII snippets. Attached as Pydantic PiiRedactionLog to results["pii_redaction"].
 - Extended regex patterns (credit cards, addresses) + optional NER for Swedish names (transformers KB-BERT if available, else conservative regex/heuristic).
 - Conservative to avoid mangling callcenter terms.
 - Idempotent (redacting already-redacted text is no-op).
 - Transparent + auditable for GDPR/compliance.
-
-Profile control:
-  "llm": { "anonymize_before_llm": true }  # enables early full redaction for local + LLM
-
-Usage in pipeline (explicit integration):
-    # early, before analyzers
-    redacted_dicts, pii_log = redact_segments(seg_dicts, profile_name, return_log=True)
-    if pii_log.total_redacted > 0:
-        results["pii_redaction"] = pii_log.model_dump()
-        logger.info("PII redacted early: %d events, types=%s", pii_log.total_redacted, pii_log.types_redacted)
-    # then use redacted for ctx.segments and report
-
-See also previous Fas3 notes and the plan for privacy-by-design requirements.
 """
 
 from __future__ import annotations
@@ -37,7 +24,10 @@ from .schemas import PiiRedactionEvent, PiiRedactionLog
 logger = logging.getLogger(__name__)
 
 # Common Swedish/EU PII patterns (conservative, high-precision to avoid false positives on callcenter terms like "fakturanummer")
-_EMAIL_RE = re.compile(r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}", re.IGNORECASE)
+_EMAIL_RE = re.compile(
+    r"[a-zA-Z0-9._%+-]+\s*@\s*[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}",
+    re.IGNORECASE,
+)
 _PHONE_RE = re.compile(
     r"(?:"
     # International format: +46 70 123 45 67 — must not be preceded by another digit
@@ -51,7 +41,7 @@ _PHONE_RE = re.compile(
     r")"
 )  # Swedish phone numbers — requires +46 or 0 prefix, not preceded by digit, to avoid false positives on invoice/case IDs
 _PERSONNUMMER_RE = re.compile(
-    r"\b(?:19|20)?\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])[-+]?\d{4}\b"
+    r"\b(?:19|20)?\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])[-+\s]?\d{4}\b"
 )
 _CREDIT_CARD_RE = re.compile(
     r"\b(?:\d[ -]*?){13,16}\b"
@@ -60,6 +50,7 @@ _CREDIT_CARD_RE = re.compile(
 # Suffix validation is done in Python to handle compound Swedish street names
 # (e.g. "Brunkebergstorg" = "Brunkeberg"+"torg", "Vasaplatsen" = "Vasa"+"platsen").
 _ADDRESS_RE = re.compile(r"\b[A-ZÅÄÖ][A-Za-zÅÄÖåäö]+(?:\s+[A-ZÅÄÖ][A-Za-zÅÄÖåäö]+)?\s+\d{1,4}\b")
+_REDACTED_SPAN_RE = re.compile(r"\[REDACTED_[A-Z0-9_]+\]")
 
 # Known Swedish + English street suffixes for address validation (case-insensitive).
 # Used in redact_pii() to verify the permissive match actually looks like a street.
@@ -109,6 +100,9 @@ _REPLACEMENTS = {
     "address": "[REDACTED_ADDRESS]",
     "name": "[REDACTED_NAME]",
 }
+
+# Profiles that mandate PII anonymization even if profile lookup degrades.
+_ANONYMIZE_MANDATORY_PROFILES = frozenset({"callcenter", "support", "complaint"})
 
 # Top Swedish first names per SCB (Statistics Sweden) — adult population prevalence.
 # Used for conservative heuristic redaction (title context or NER). List covers ~80% of common Swedish names.
@@ -218,126 +212,391 @@ def _is_valid_luhn(digits: str) -> bool:
     return total % 10 == 0
 
 
+def _overlaps(start: int, end: int, intervals: list[tuple[int, int]]) -> bool:
+    return any(s < end and e > start for s, e in intervals)
+
+
+def _is_valid_street_address(matched: str) -> bool:
+    """Return True if *matched* ends with a recognized street suffix before its number."""
+    if "[REDACTED_" in matched:
+        return False
+    street_match = re.match(r"^(.+?)\s+\d{1,4}\s*$", matched)
+    if not street_match:
+        return False
+    street_lower = street_match.group(1).strip().casefold()
+    return any(street_lower.endswith(suf) for suf in _ADDRESS_SUFFIXES)
+
+
+def _collect_pii_matches(
+    text: str,
+    replacements: dict[str, str],
+) -> list[tuple[int, int, str, str]]:
+    """Collect non-overlapping PII spans ``(start, end, pii_type, replacement)`` against *text*."""
+    occupied: list[tuple[int, int]] = [
+        (m.start(), m.end()) for m in _REDACTED_SPAN_RE.finditer(text)
+    ]
+    matches: list[tuple[int, int, str, str]] = []
+
+    def _add_matches(
+        pattern: re.Pattern[str],
+        pii_type: str,
+        repl: str,
+        predicate: Any | None = None,
+    ) -> None:
+        for m in pattern.finditer(text):
+            start, end = m.start(), m.end()
+            if _overlaps(start, end, occupied):
+                continue
+            if predicate is not None and not predicate(m.group(0)):
+                continue
+            occupied.append((start, end))
+            matches.append((start, end, pii_type, repl))
+
+    # Order: personnummer first (more specific), then email, CC before phone, address, title name.
+    _add_matches(
+        _PERSONNUMMER_RE,
+        "personnummer",
+        replacements.get("personnummer", "[REDACTED_PNR]"),
+    )
+    _add_matches(
+        _EMAIL_RE,
+        "email",
+        replacements.get("email", "[REDACTED_EMAIL]"),
+    )
+    _add_matches(
+        _CREDIT_CARD_RE,
+        "credit_card",
+        replacements.get("credit_card", "[REDACTED_CC]"),
+        predicate=lambda raw: _is_valid_luhn(re.sub(r"[\s-]", "", raw)),
+    )
+    _add_matches(
+        _PHONE_RE,
+        "phone",
+        replacements.get("phone", "[REDACTED_PHONE]"),
+    )
+    _add_matches(
+        _ADDRESS_RE,
+        "address",
+        replacements.get("address", "[REDACTED_ADDRESS]"),
+        predicate=_is_valid_street_address,
+    )
+    _add_matches(
+        _NAME_TITLE_RE,
+        "name",
+        replacements.get("name", "[REDACTED_NAME]"),
+    )
+
+    matches.sort(key=lambda item: item[0])
+    return matches
+
+
 def redact_pii(
     text: str, redaction_map: dict[str, str] | None = None
 ) -> tuple[str, list[dict[str, Any]]]:
     """Redact obvious PII from a transcript string (Fas 4.4.1).
 
     Returns: (redacted_text, list_of_events)
-    Each event: {"type": , "original": , "replacement": , "char_start": , "char_end": }
-    Does not modify the input.
+    Each event: {"type": , "replacement": , "char_start": , "char_end": }
+    Does not expose raw PII in events and does not modify the input.
     """
     if not text:
         return text, []
 
     replacements = redaction_map or _REPLACEMENTS
+    matches = _collect_pii_matches(text, replacements)
+    if not matches:
+        return text, []
+
     result = text
     events: list[dict[str, Any]] = []
-
-    def _replace_with_log(
-        pattern: re.Pattern, repl: str, pii_type: str, current_text: str
-    ) -> tuple[str, list[dict]]:
-        local_events = []
-        new_text = current_text
-        # Track redacted intervals to avoid overlapping/nested replacements
-        redacted_intervals: list[tuple[int, int]] = []
-
-        for m in reversed(list(pattern.finditer(current_text))):  # reverse to preserve indices
-            start, end = m.start(), m.end()
-            # Skip if this interval overlaps with a previous redaction
-            if any(s < end and e > start for s, e in redacted_intervals):
-                continue
-            orig = m.group(0)
-            new_text = new_text[:start] + repl + new_text[end:]
-            redacted_intervals.append((start, end))
-            local_events.append(
-                {
-                    "type": pii_type,
-                    "original": orig,
-                    "replacement": repl,
-                    "char_start": start,
-                    "char_end": end,
-                }
-            )
-        return new_text, local_events
-
-    # Order: personnummer first (more specific)
-    result, ev = _replace_with_log(
-        _PERSONNUMMER_RE, replacements.get("personnummer", "[REDACTED_PNR]"), "personnummer", result
-    )
-    events.extend(ev)
-
-    result, ev = _replace_with_log(
-        _EMAIL_RE, replacements.get("email", "[REDACTED_EMAIL]"), "email", result
-    )
-    events.extend(ev)
-
-    # Credit card BEFORE phone: filter through Luhn validation to avoid false positives on invoice/case numbers.
-    # Doing CC first prevents the phone regex from consuming CC digits (since replaced text has no digits).
-    cc_events: list[dict[str, Any]] = []
-    for m in reversed(list(_CREDIT_CARD_RE.finditer(result))):
-        orig = m.group(0)
-        digits = re.sub(r"[\s-]", "", orig)
-        if _is_valid_luhn(digits):
-            start, end = m.start(), m.end()
-            result = (
-                result[:start] + replacements.get("credit_card", "[REDACTED_CC]") + result[end:]
-            )
-            cc_events.append(
-                {
-                    "type": "credit_card",
-                    "original": orig,
-                    "replacement": replacements.get("credit_card", "[REDACTED_CC]"),
-                    "char_start": start,
-                    "char_end": end,
-                }
-            )
-    events.extend(cc_events)
-
-    result, ev = _replace_with_log(
-        _PHONE_RE, replacements.get("phone", "[REDACTED_PHONE]"), "phone", result
-    )
-    events.extend(ev)
-
-    result, ev = _replace_with_log(
-        _ADDRESS_RE, replacements.get("address", "[REDACTED_ADDRESS]"), "address", result
-    )
-    events.extend(ev)
-    # Address: filter permissive regex matches by known suffix presence
-    addr_events: list[dict[str, Any]] = []
-    for m in reversed(list(_ADDRESS_RE.finditer(result))):
-        full = m.group(0)
-        # Extract street portion (everything before the trailing number)
-        street_match = re.match(r"^(.+?)\s+\d{1,4}\s*$", full)
-        if not street_match:
-            continue
-        street = street_match.group(1)
-        # Validate that street part contains a known suffix
-        if any(suf in street.lower() for suf in _ADDRESS_SUFFIXES):
-            start, end = m.start(), m.end()
-            result = (
-                result[:start] + replacements.get("address", "[REDACTED_ADDRESS]") + result[end:]
-            )
-            addr_events.append(
-                {
-                    "type": "address",
-                    "original": full,
-                    "replacement": replacements.get("address", "[REDACTED_ADDRESS]"),
-                    "char_start": start,
-                    "char_end": end,
-                }
-            )
-    # Replace the events from the permissive regex run with the validated ones
-    events = [e for e in events if e["type"] != "address"]
-    events.extend(addr_events)
-
-    # Name heuristic (title-based only, conservative)
-    result, ev = _replace_with_log(
-        _NAME_TITLE_RE, replacements.get("name", "[REDACTED_NAME]"), "name", result
-    )
-    events.extend(ev)
-
+    for start, end, pii_type, repl in reversed(matches):
+        result = result[:start] + repl + result[end:]
+        events.append(
+            {
+                "type": pii_type,
+                "replacement": repl,
+                "char_start": start,
+                "char_end": end,
+            }
+        )
+    events.reverse()
     return result, events
+
+
+def _word_char_spans(text: str, words: list[dict[str, Any]]) -> list[tuple[int, int, int]]:
+    """Map word entries to character ranges ``(start, end, word_idx)`` in *text*."""
+    spans: list[tuple[int, int, int]] = []
+    pos = 0
+    for idx, w in enumerate(words):
+        if not isinstance(w, dict):
+            continue
+        tok = str(w.get("word", "")).strip()
+        if not tok:
+            continue
+        found = text.find(tok, pos)
+        if found != -1:
+            spans.append((found, found + len(tok), idx))
+            pos = found + len(tok)
+    return spans
+
+
+def _mask_word_indices(words: list[dict[str, Any]], indices: list[int], replacement: str) -> None:
+    """Replace *indices* in *words* with *replacement* on the first word and ``''`` on the rest."""
+    if not indices:
+        return
+    first = True
+    for idx in sorted(set(indices)):
+        if 0 <= idx < len(words) and isinstance(words[idx], dict):
+            words[idx]["word"] = replacement if first else ""
+            first = False
+
+
+def _redact_words_list(
+    raw_words: list[Any],
+    *,
+    orig_text: str,
+    redacted_text: str,
+    ner_snippets: list[tuple[str, str]],
+) -> tuple[list[Any], list[dict[str, Any]]]:
+    """Redact PII from word-level tokens while preserving timestamps and probabilities."""
+    words: list[dict[str, Any]] = []
+    for item in raw_words:
+        if isinstance(item, dict):
+            words.append(dict(item))
+        elif hasattr(item, "to_dict"):
+            words.append(dict(item.to_dict()))
+        else:
+            words.append({"word": str(item)})
+
+    extra_events: list[dict[str, Any]] = []
+
+    # 1. Join stripped word texts with exact per-word spans so multi-word PII
+    #    (e.g. ["Storgatan", "5"], ["19850101", "1234"], ["canary", "@example.org"]) is caught.
+    span_parts: list[str] = []
+    joined_spans: list[tuple[int, int, int]] = []
+    cursor = 0
+    for idx, w in enumerate(words):
+        tok = str(w.get("word", "")).strip()
+        if not tok:
+            continue
+        if span_parts:
+            cursor += 1  # single space separator
+        start = cursor
+        end = start + len(tok)
+        span_parts.append(tok)
+        joined_spans.append((start, end, idx))
+        cursor = end
+
+    joined = " ".join(span_parts)
+    if joined:
+        _, joined_events = redact_pii(joined)
+        for ev in joined_events:
+            hit_indices = [
+                w_idx for s, e, w_idx in joined_spans if s < ev["char_end"] and e > ev["char_start"]
+            ]
+            _mask_word_indices(words, hit_indices, ev["replacement"])
+            if not orig_text:
+                extra_events.append(ev)
+
+        # Apply NER snippets onto joined words as well.
+        for snippet, repl in ner_snippets:
+            for m in re.finditer(re.escape(snippet), joined):
+                hit_indices = [
+                    w_idx for s, e, w_idx in joined_spans if s < m.end() and e > m.start()
+                ]
+                _mask_word_indices(words, hit_indices, repl)
+
+    # 2. Check adjacent compact joins (e.g. ["canary@", "example.org"] or ["19850101-", "1234"]).
+    for idx in range(len(words) - 1):
+        w0 = str(words[idx].get("word", "")).strip()
+        w1 = str(words[idx + 1].get("word", "")).strip()
+        if not w0 or not w1 or "[REDACTED_" in w0 or "[REDACTED_" in w1:
+            continue
+        compact = f"{w0}{w1}"
+        _, c_events = redact_pii(compact)
+        for ev in c_events:
+            if ev["char_start"] < len(w0) < ev["char_end"]:
+                _mask_word_indices(words, [idx, idx + 1], ev["replacement"])
+
+    # 3. Single-word check (catches tokens not caught in context).
+    for w in words:
+        wt = str(w.get("word", ""))
+        if not wt or "[REDACTED_" in wt:
+            continue
+        masked, w_events = redact_pii(wt)
+        if masked != wt:
+            w["word"] = masked
+            if not orig_text:
+                extra_events.extend(w_events)
+
+    # 4. Unmappable fail-safe: if segment text was redacted, ensure no removed token
+    #    from the original text can survive inside words[].word.
+    if orig_text and redacted_text != orig_text:
+        redacted_lower = redacted_text.casefold()
+        for w in words:
+            wt = str(w.get("word", "")).strip()
+            if not wt or "[REDACTED_" in wt:
+                continue
+            core = wt.strip(".,;:!?\"'()[]{}")
+            if core and core.casefold() not in redacted_lower:
+                w["word"] = ""
+
+    return words, extra_events
+
+
+def _redact_properties_value(
+    value: Any,
+    ner_snippets: list[tuple[str, str]],
+) -> tuple[Any, list[dict[str, Any]]]:
+    """Recursively redact all string values inside segment properties."""
+    if isinstance(value, str):
+        redacted_val, events = redact_pii(value)
+        for snippet, repl in ner_snippets:
+            if snippet and snippet in redacted_val:
+                redacted_val = redacted_val.replace(snippet, repl)
+                events.append(
+                    {
+                        "type": "name" if repl == "[REDACTED_NAME]" else "address",
+                        "replacement": repl,
+                        "char_start": None,
+                        "char_end": None,
+                    }
+                )
+        return redacted_val, events
+
+    if isinstance(value, dict):
+        out_dict: dict[Any, Any] = {}
+        all_ev: list[dict[str, Any]] = []
+        for k, v in value.items():
+            red_v, ev = _redact_properties_value(v, ner_snippets)
+            out_dict[k] = red_v
+            all_ev.extend(ev)
+        return out_dict, all_ev
+
+    if isinstance(value, list):
+        out_list: list[Any] = []
+        all_ev = []
+        for item in value:
+            red_item, ev = _redact_properties_value(item, ner_snippets)
+            out_list.append(red_item)
+            all_ev.extend(ev)
+        return out_list, all_ev
+
+    if isinstance(value, tuple):
+        out_items: list[Any] = []
+        all_ev = []
+        for item in value:
+            red_item, ev = _redact_properties_value(item, ner_snippets)
+            out_items.append(red_item)
+            all_ev.extend(ev)
+        return tuple(out_items), all_ev
+
+    return value, []
+
+
+def _apply_boundary_mask(
+    seg0: dict[str, Any],
+    seg1: dict[str, Any],
+    *,
+    t0: str,
+    t1: str,
+    start: int,
+    end: int,
+    sep_len: int,
+    replacement: str,
+) -> None:
+    """Mask a PII span straddling the boundary between *seg0* and *seg1*."""
+    split_at = len(t0)
+    head_end = max(0, end - (split_at + sep_len))
+
+    # Update word tokens first using original t0/t1 character offsets.
+    if isinstance(seg0.get("words"), list):
+        spans0 = _word_char_spans(t0, seg0["words"])
+        hit0 = [w_idx for s, e, w_idx in spans0 if s < split_at and e > start]
+        _mask_word_indices(seg0["words"], hit0, replacement)
+    if isinstance(seg1.get("words"), list):
+        spans1 = _word_char_spans(t1, seg1["words"])
+        hit1 = [w_idx for s, e, w_idx in spans1 if s < head_end and e > 0]
+        _mask_word_indices(seg1["words"], hit1, "")
+
+    seg0["text"] = t0[:start] + replacement
+    remainder = t1[head_end:]
+    if remainder.startswith(" ") and (
+        remainder.lstrip() == ""
+        or not remainder.lstrip().startswith((".", ",", ";", ":", "!", "?"))
+    ):
+        remainder = remainder.lstrip()
+    seg1["text"] = remainder
+
+    # Fail-safe on boundary words against updated segment texts.
+    for seg, old_t in ((seg0, t0), (seg1, t1)):
+        words = seg.get("words")
+        new_t = seg.get("text")
+        if isinstance(words, list) and isinstance(new_t, str) and new_t != old_t:
+            new_lower = new_t.casefold()
+            for w in words:
+                if not isinstance(w, dict):
+                    continue
+                wt = str(w.get("word", "")).strip()
+                if not wt or "[REDACTED_" in wt:
+                    continue
+                core = wt.strip(".,;:!?\"'()[]{}")
+                if core and core.casefold() not in new_lower:
+                    w["word"] = ""
+
+
+def _redact_cross_segment_boundaries(
+    segments: list[dict[str, Any]],
+    all_events: list[dict[str, Any]],
+) -> None:
+    """Redact PII split across the boundary of two consecutive segments."""
+    for idx in range(len(segments) - 1):
+        seg0 = segments[idx]
+        seg1 = segments[idx + 1]
+        for joiner in (" ", ""):
+            t0, t1 = seg0.get("text"), seg1.get("text")
+            if not isinstance(t0, str) or not isinstance(t1, str):
+                continue
+            if not t0.strip() or not t1.strip():
+                continue
+            if joiner == "" and not (
+                t0.endswith(("@", "-", "+")) or t1.startswith(("@", "-", "+"))
+            ):
+                continue
+
+            joined = f"{t0}{joiner}{t1}"
+            split_at = len(t0)
+            sep_len = len(joiner)
+            matches = _collect_pii_matches(joined, _REPLACEMENTS)
+            straddling = [
+                (s, e, ptype, repl)
+                for s, e, ptype, repl in matches
+                if s < split_at and e > split_at + sep_len
+            ]
+            if not straddling:
+                continue
+
+            # Mask the earliest straddling span cleanly (subsequent pairs re-check).
+            s, e, ptype, repl = straddling[0]
+            _apply_boundary_mask(
+                seg0,
+                seg1,
+                t0=t0,
+                t1=t1,
+                start=s,
+                end=e,
+                sep_len=sep_len,
+                replacement=repl,
+            )
+            all_events.append(
+                {
+                    "type": ptype,
+                    "replacement": repl,
+                    "segment_index": idx,
+                    "char_start": s,
+                    "char_end": e,
+                }
+            )
 
 
 @overload
@@ -372,8 +631,9 @@ def redact_segments(
     """Redact PII in segments list (early pipeline for Fas 4.4.1).
 
     If profile llm.anonymize_before_llm is True, or ``force`` is True:
-      - Redacts text for BOTH local analysis (sentiment etc) and LLM.
-      - The returned segments have redacted .text (report will reflect redacted data for privacy).
+      - Redacts text, word tokens, properties, and cross-turn splits for BOTH
+        local analysis (sentiment etc.) and LLM.
+      - The returned segments have redacted .text/.words/.properties.
 
     Returns:
       If return_log=False (legacy): just the (possibly redacted) list[dict]
@@ -381,7 +641,6 @@ def redact_segments(
 
     Supports input as list[dict] or list[Segment]. Always returns list[dict].
     """
-    applied = False  # noqa: F841 — kept for clarity/logging hooks
     # Normalize input to list[dict] for consistent processing and return type.
     seg_list: list[dict[str, Any]] = []
     for s in segments:
@@ -408,7 +667,7 @@ def redact_segments(
                 return seg_list, log
             return seg_list
     except Exception:
-        if force:
+        if force or profile_name.strip().lower() in _ANONYMIZE_MANDATORY_PROFILES:
             raise
         if return_log:
             log = PiiRedactionLog(
@@ -441,48 +700,86 @@ def redact_segments(
         new_seg = dict(seg)
 
         original_text = new_seg.get("text", "") if isinstance(new_seg.get("text"), str) else ""
+        redacted_text = original_text
+        events: list[dict[str, Any]] = []
+        ner_snippets: list[tuple[str, str]] = []
+
         if original_text:
             redacted_text, events = redact_pii(original_text)
 
-            # Optional NER pass for additional names (if loaded)
-            if ner_pipeline and original_text == redacted_text:  # only if regex didn't catch much
+            # Optional NER pass on remaining unredacted text (reverse offsets keep spans valid).
+            if ner_pipeline:
                 try:
-                    ner_results = ner_pipeline(original_text)
+                    ner_results = ner_pipeline(redacted_text) or []
+                    existing_tags = [
+                        (m.start(), m.end()) for m in _REDACTED_SPAN_RE.finditer(redacted_text)
+                    ]
+                    ner_edits: list[tuple[int, int, str, str, str]] = []
                     for ent in ner_results:
-                        if ent.get("entity_group") in ("PER", "LOC") and ent.get("score", 0) > 0.85:
-                            # conservative: only redact high-conf person/location
-                            start, end = ent["start"], ent["end"]
-                            snippet = original_text[start:end]
-                            if (
-                                len(snippet) > 2
-                                and snippet.lower() not in _COMMON_SWEDISH_FIRST_NAMES
-                            ):
-                                repl = (
-                                    "[REDACTED_NAME]"
-                                    if ent["entity_group"] == "PER"
-                                    else "[REDACTED_ADDRESS]"
-                                )
-                                redacted_text = redacted_text[:start] + repl + redacted_text[end:]
-                                events.append(
-                                    {
-                                        "type": (
-                                            "name" if ent["entity_group"] == "PER" else "address"
-                                        ),
-                                        "original": snippet,
-                                        "replacement": repl,
-                                        "char_start": start,
-                                        "char_end": end,
-                                    }
-                                )
+                        if (
+                            ent.get("entity_group") not in ("PER", "LOC")
+                            or ent.get("score", 0) <= 0.85
+                        ):
+                            continue
+                        start, end = int(ent["start"]), int(ent["end"])
+                        if _overlaps(start, end, existing_tags):
+                            continue
+                        snippet = redacted_text[start:end]
+                        if (
+                            len(snippet) > 2
+                            and "[REDACTED_" not in snippet
+                            and snippet.lower() not in _COMMON_SWEDISH_FIRST_NAMES
+                        ):
+                            repl = (
+                                "[REDACTED_NAME]"
+                                if ent["entity_group"] == "PER"
+                                else "[REDACTED_ADDRESS]"
+                            )
+                            ptype = "name" if ent["entity_group"] == "PER" else "address"
+                            existing_tags.append((start, end))
+                            ner_edits.append((start, end, ptype, repl, snippet))
+
+                    for start, end, ptype, repl, snippet in sorted(
+                        ner_edits, key=lambda item: item[0], reverse=True
+                    ):
+                        redacted_text = redacted_text[:start] + repl + redacted_text[end:]
+                        ner_snippets.append((snippet, repl))
+                        events.append(
+                            {
+                                "type": ptype,
+                                "replacement": repl,
+                                "char_start": start,
+                                "char_end": end,
+                            }
+                        )
                 except Exception as ner_e:
                     logger.debug("NER pass skipped: %s", ner_e)
 
             new_seg["text"] = redacted_text
-            for ev in events:
-                ev["segment_index"] = idx
-            all_events.extend(events)
 
+        if isinstance(new_seg.get("words"), list):
+            redacted_words, word_events = _redact_words_list(
+                new_seg["words"],
+                orig_text=original_text,
+                redacted_text=redacted_text,
+                ner_snippets=ner_snippets,
+            )
+            new_seg["words"] = redacted_words
+            events.extend(word_events)
+
+        if isinstance(new_seg.get("properties"), dict) and new_seg["properties"]:
+            redacted_props, prop_events = _redact_properties_value(
+                new_seg["properties"], ner_snippets
+            )
+            new_seg["properties"] = redacted_props
+            events.extend(prop_events)
+
+        for ev in events:
+            ev["segment_index"] = idx
+        all_events.extend(events)
         redacted_list.append(new_seg)
+
+    _redact_cross_segment_boundaries(redacted_list, all_events)
 
     if return_log:
         types = sorted({e["type"] for e in all_events})
@@ -503,12 +800,3 @@ def redact_segments(
         return redacted_list, log
 
     return redacted_list
-
-
-# Example (early pipeline integration - see src/pipeline.py for actual code):
-#   seg_dicts = [s.to_dict() for s in transcript.segments]
-#   redacted, pii_log = redact_segments(seg_dicts, profile_name=self.profile, return_log=True)
-#   if pii_log.total_redacted > 0:
-#       results["pii_redaction"] = pii_log.model_dump()
-#   typed_segments = [Segment.from_dict(d) for d in redacted]
-#   # use typed_segments for AnalysisContext and final report (local + LLM now see redacted text)

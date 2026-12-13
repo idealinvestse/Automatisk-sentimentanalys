@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from unittest.mock import MagicMock
+
 from fastapi.testclient import TestClient
 
 from src.api.app import create_app
@@ -43,3 +45,25 @@ def test_status_health_detail_ok(monkeypatch) -> None:
     assert body["status"] == "ok"
     assert "analyzers" in body
     assert "asr" in body
+
+
+def test_status_health_detail_degraded_redis_and_stats(monkeypatch) -> None:
+    monkeypatch.delenv("SENTIMENT_API_KEY", raising=False)
+    monkeypatch.setenv("API_USE_REDIS_CACHE", "true")
+    monkeypatch.setenv("REDIS_URL", "redis://127.0.0.1:1/0")
+    get_api_settings.cache_clear()
+    client = TestClient(create_app())
+
+    redis_client = MagicMock()
+    redis_client.ping.side_effect = RuntimeError("down")
+    client.app.state.cache.redis_client = redis_client
+    client.app.state.cache.stats = MagicMock(side_effect=RuntimeError("stats fail"))
+    client.app.state.transcription_events = MagicMock(backend="memory")
+
+    response = client.get("/status/health/detail")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "degraded"
+    assert "redis_unreachable" in body["degraded"]
+    assert "ws_hub_memory_fallback" in body["degraded"]
+    assert body["cache"] == {"available": True}

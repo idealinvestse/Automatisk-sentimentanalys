@@ -20,7 +20,7 @@ def collect_degraded_reasons(report: Any) -> list[str]:
                 reasons.extend(str(x) for x in val if x)
             elif isinstance(val, str) and val:
                 reasons.append(val)
-        if degradation.get("mode") and not reasons:
+        if degradation.get("mode") and degradation["mode"] != "none" and not reasons:
             reasons.append(str(degradation["mode"]))
 
     llm = getattr(report, "llm", None) or {}

@@ -332,7 +332,7 @@ class TestWhisperXBackendMocked:
             get_transcriber(backend="whisperx", device="cpu")
 
     def test_whisperx_kb_alias_mapped(self):
-        """KB-Whisper alias should be mapped to large-v3 for whisperx (documented behavior)."""
+        """KB-Whisper alias should stay on KBLab checkpoint for WhisperX (Swedish WER + VoxRex)."""
         mock_wmodel = MagicMock()
         mock_wmodel.transcribe.return_value = {"segments": [], "language": "sv"}
 
@@ -347,17 +347,117 @@ class TestWhisperXBackendMocked:
             transcriber = get_transcriber(
                 backend="whisperx", model_name="kb-whisper-large", device="cpu"
             )
-            # The mapping happens in __init__
-            assert "large-v3" in transcriber.model_name
+            assert transcriber.model_name == "KBLab/kb-whisper-large"
+            large_v3_tx = get_transcriber(backend="whisperx", model_name="large-v3", device="cpu")
+            assert large_v3_tx.model_name == "large-v3"
 
-            # Exercise a transcribe call so that _get_model triggers the load under our mock
             _ = transcriber.transcribe("dummy.wav", language="sv", diarize=False)
 
-        # Now the load should have been invoked with the mapped name
         mock_wx.load_model.assert_called()
         args, kwargs = mock_wx.load_model.call_args
+        assert args[0] == "KBLab/kb-whisper-large"
         assert args[1] == "cpu"
         assert kwargs.get("device_index") == 0
+
+    def test_whisperx_preserves_missing_word_timestamps_as_none(self):
+        """Unaligned WhisperX words (e.g. numerals) keep start/end as None, never 0.0."""
+        mock_wmodel = MagicMock()
+        mock_wmodel.transcribe.return_value = {
+            "segments": [
+                {
+                    "start": 2.0,
+                    "end": 5.0,
+                    "text": "Betala 1500 kronor",
+                    "words": [
+                        {"word": "Betala", "start": 2.1, "end": 2.5, "score": 0.9},
+                        {"word": "1500", "score": 0.7},
+                        {"word": "kronor", "start": 3.0, "end": 3.5, "score": 0.9},
+                    ],
+                }
+            ],
+            "language": "sv",
+        }
+        mock_wx = MagicMock()
+        mock_wx.load_model.return_value = mock_wmodel
+        mock_wx.load_audio.return_value = object()
+        mock_wx.load_align_model.return_value = (None, None)
+
+        with (
+            patch("src.transcription.whisperx._HAS_WHISPERX", True),
+            patch("src.transcription.whisperx.whisperx", mock_wx),
+        ):
+            transcriber = get_transcriber(
+                backend="whisperx", model_name="kb-whisper-large", device="cpu"
+            )
+            res = transcriber.transcribe("dummy.wav", language="sv", diarize=False)
+
+        words = res.segments[0].words
+        assert words[1].word == "1500"
+        assert words[1].start is None
+        assert words[1].end is None
+
+    def test_whisperx_filters_unsupported_transcribe_kwargs(self):
+        """Real WhisperX FasterWhisperPipeline signature rejects vad_parameters/hotwords kwargs."""
+        from dataclasses import dataclass
+
+        @dataclass
+        class _FakeOptions:
+            beam_size: int = 5
+            initial_prompt: str | None = None
+            hotwords: str | None = None
+
+        seen_options: list[_FakeOptions] = []
+
+        class _StrictWhisperXPipeline:
+            def __init__(self) -> None:
+                self.options = _FakeOptions()
+
+            def transcribe(
+                self,
+                audio,
+                batch_size=None,
+                num_workers=0,
+                language=None,
+                task=None,
+                chunk_size=30,
+                print_progress=False,
+                combined_progress=False,
+                verbose=False,
+            ):
+                seen_options.append(self.options)
+                return {"segments": [], "language": language or "sv"}
+
+        strict_pipe = _StrictWhisperXPipeline()
+        mock_wx = MagicMock()
+        mock_wx.load_model.return_value = strict_pipe
+        mock_wx.load_audio.return_value = object()
+        mock_wx.load_align_model.return_value = (None, None)
+
+        with (
+            patch("src.transcription.whisperx._HAS_WHISPERX", True),
+            patch("src.transcription.whisperx.whisperx", mock_wx),
+        ):
+            transcriber = get_transcriber(
+                backend="whisperx", model_name="kb-whisper-large", device="cpu"
+            )
+            _ = transcriber.transcribe(
+                "dummy.wav",
+                language="sv",
+                beam_size=3,
+                hotwords=["faktura"],
+                initial_prompt="Hej",
+                preprocess_mode="callcenter",
+                diarize=False,
+            )
+
+        assert len(seen_options) == 1
+        assert seen_options[0].beam_size == 3
+        assert seen_options[0].hotwords == "faktura"
+        assert seen_options[0].initial_prompt == "Hej"
+        # Options restored cleanly after the transcribe call.
+        assert strict_pipe.options.beam_size == 5
+        assert strict_pipe.options.hotwords is None
+        assert strict_pipe.options.initial_prompt is None
 
     def test_whisperx_load_model_uses_cuda_not_cuda_colon(
         self, monkeypatch: pytest.MonkeyPatch

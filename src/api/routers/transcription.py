@@ -22,7 +22,7 @@ from ..call_persistence import (
     persist_intake_file,
 )
 from ..dependencies import create_pipeline
-from ..error_responses import PUBLIC_ERROR_DETAIL
+from ..error_responses import PUBLIC_ERROR_DETAIL, CodedHTTPException
 from ..helpers import (
     asr_kwargs_from,
     require_usable_transcript,
@@ -157,9 +157,10 @@ async def upload_audio_file(
 
     # Validate media root is configured
     if not settings.media_root:
-        raise HTTPException(
-            status_code=500,
-            detail="Server not configured for file uploads (API_MEDIA_ROOT not set)",
+        raise CodedHTTPException(
+            422,
+            "Server not configured for file uploads (API_MEDIA_ROOT not set)",
+            error_code="configuration_error",
         )
 
     # Validate file extension from basename only (ignore client path components)

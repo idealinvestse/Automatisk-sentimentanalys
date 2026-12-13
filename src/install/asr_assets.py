@@ -307,9 +307,6 @@ def _download_whisperx(
     from ..core.device import whisperx_ctranslate_device, whisperx_torch_device
 
     load_name = resolve_model_name_for_backend(model_name, "whisperx")
-    lower = load_name.lower()
-    if "kb-whisper" in lower or "kblab" in lower:
-        load_name = "large-v3"
 
     ct2_device, ct2_index = whisperx_ctranslate_device(device)
     torch_device = whisperx_torch_device(device)

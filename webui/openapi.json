@@ -5647,6 +5647,20 @@
             "title": "Roles",
             "description": "speaker -> agent|customer"
           },
+          "role_support": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Role Support"
+          },
+          "role_sources": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Role Sources"
+          },
           "talk_ratios": {
             "additionalProperties": {
               "type": "number"

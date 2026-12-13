@@ -16,9 +16,9 @@ from __future__ import annotations
 import csv
 import json
 import os
-import random
+from random import Random
 
-random.seed(42)
+random = Random(42)
 
 # ---------------------------------------------------------------------------
 # Base templates – (text, label) pairs covering typical call center scenarios
@@ -279,20 +279,47 @@ def generate_dataset(
     for phrase in domain_phrases_neu * 30:
         all_examples.append({"text": phrase, "label": "neutral"})
 
-    # Shuffle and split
-    random.shuffle(all_examples)
+    return split_examples(all_examples, n_total, val_size)
 
-    # Ensure we have at least n_total + val_size examples
-    target = n_total + val_size
-    while len(all_examples) < target:
-        base = random.choice(all_examples)
-        all_examples.append(dict(base))
 
-    all_examples = all_examples[:target]
-    train = all_examples[:n_total]
-    val = all_examples[n_total:target]
+def split_examples(
+    examples: list[dict[str, str]], train_size: int, val_size: int
+) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
+    """Partition distinct texts per label before repeating to the requested row counts."""
+    if train_size <= 0 or val_size < 0:
+        raise ValueError("Expected a positive training size and non-negative validation size")
+    labels: dict[str, str] = {}
+    groups: dict[str, list[dict[str, str]]] = {}
+    for row in examples:
+        key = " ".join(row["text"].casefold().split())
+        label = row["label"]
+        if key in labels:
+            if labels[key] != label:
+                raise ValueError("Conflicting sentiment labels for the same text")
+            continue
+        labels[key] = label
+        groups.setdefault(label, []).append(row)
 
-    return train, val
+    train: list[dict[str, str]] = []
+    val: list[dict[str, str]] = []
+    for rows in groups.values():
+        random.shuffle(rows)
+        count = round(len(rows) * val_size / (train_size + val_size))
+        if val_size:
+            count = min(len(rows) - 1, max(1, count))
+        val.extend(rows[:count])
+        train.extend(rows[count:])
+
+    def expand(pool: list[dict[str, str]], size: int) -> list[dict[str, str]]:
+        """Repeat evenly so that individual phrases cannot dominate the metrics."""
+        if size and not pool:
+            raise ValueError("Too few distinct texts for a separate split")
+        random.shuffle(pool)
+        result = [dict(pool[i % len(pool)]) for i in range(size)]
+        random.shuffle(result)
+        return result
+
+    return expand(train, train_size), expand(val, val_size)
 
 
 def write_jsonl(path: str, data: list[dict[str, str]]) -> None:
@@ -337,6 +364,7 @@ def main() -> None:
 
     print(f"Generating Swedish call center training dataset (n={n_total}, val={val_size})...")
     train, val = generate_dataset(n_total=n_total, val_size=val_size)
+    print(f"Distinct validation texts: {len({row['text'] for row in val})} of {len(val)} rows")
 
     # Count distribution
     dist_train: dict[str, int] = {}

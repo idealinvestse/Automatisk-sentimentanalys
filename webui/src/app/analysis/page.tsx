@@ -107,7 +107,7 @@ export default function AnalysisPage() {
           <div className="flex flex-wrap items-center gap-2">
             <SentimentBadge
               value={
-                detail.qa
+                detail.qa?.score != null
                   ? detail.qa.score >= 60
                     ? "positive"
                     : detail.qa.score >= 40

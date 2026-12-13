@@ -125,7 +125,7 @@ export default function CallDetailPage() {
       ) : (
         <>
           <div className="flex flex-wrap items-center gap-2">
-            <SentimentBadge value={detail.qa ? (detail.qa.score >= 60 ? "positive" : detail.qa.score >= 40 ? "neutral" : "negative") : "neutral"} />
+            <SentimentBadge value={detail.qa?.score != null ? (detail.qa.score >= 60 ? "positive" : detail.qa.score >= 40 ? "neutral" : "negative") : "neutral"} />
             <RiskBadge value={detail.qa?.riskLevel ?? "medium"} />
             <Badge variant="outline" className="capitalize">
               {callRow?.category}
@@ -207,12 +207,12 @@ export default function CallDetailPage() {
                     <div className="grid grid-cols-2 gap-3">
                       <div className="flex flex-col gap-1">
                         <span className="text-xs text-muted-foreground">QA-poäng</span>
-                        <span className="text-2xl font-semibold">{Math.round(detail.qa.score)}/100</span>
+                        <span className="text-2xl font-semibold">{detail.qa.score === null ? "-" : Math.round(detail.qa.score) + "/100"}</span>
                       </div>
                       <div className="flex flex-col gap-1">
                         <span className="text-xs text-muted-foreground">Status</span>
-                        <Badge variant={detail.qa.passed ? "success" : "destructive"} className="w-fit">
-                          {detail.qa.passed ? "Godkänd" : "Underkänd"}
+                        <Badge variant={detail.qa.passed === null ? "outline" : detail.qa.passed ? "success" : "destructive"} className="w-fit">
+                          {detail.qa.passed === null ? "Ej bedömbart" : detail.qa.passed ? "Godkänd" : "Underkänd"}
                         </Badge>
                       </div>
                     </div>
@@ -239,7 +239,7 @@ export default function CallDetailPage() {
                           <div key={i} className="flex flex-col gap-1">
                             <div className="flex items-center justify-between gap-2">
                               <span className="flex items-center gap-1.5 text-sm">
-                                {c.passed ? (
+                                {c.passed === null ? null : c.passed ? (
                                   <CheckCircle2 className="size-4 shrink-0 text-success" />
                                 ) : (
                                   <XCircle className="size-4 shrink-0 text-destructive" />
@@ -247,13 +247,13 @@ export default function CallDetailPage() {
                                 {c.criterion}
                               </span>
                               <span className="shrink-0 text-xs text-muted-foreground">
-                                {Math.round(c.score)}
+                                {c.score === null ? "Ej bedömbart" : Math.round(c.score)}
                               </span>
                             </div>
-                            <Progress
+                            {c.score !== null && <Progress
                               value={c.score}
                               indicatorClassName={c.passed ? "bg-success" : "bg-destructive"}
-                            />
+                            />}
                             {c.evidence && (
                               <span className="text-xs text-muted-foreground">{c.evidence}</span>
                             )}

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -11,7 +12,7 @@ from fastapi.testclient import TestClient
 from src.api import app as default_app
 from src.api.app import RequestIdMiddleware, create_app
 from src.api.batch import run_batch
-from src.api.dependencies import resolve_llm_api_key
+from src.api.dependencies import create_pipeline, resolve_llm_api_key
 from src.api.routers import scan as scan_router
 from src.api.settings import get_api_settings
 from src.core.errors import (
@@ -612,3 +613,66 @@ def test_persist_helpers_none_customer_and_report_fallback():
     assert report_as_dict(SimpleNamespace(results={"qa": 1})) == {"results": {"qa": 1}}
     assert report_as_dict(SimpleNamespace(results=None)) == {"results": {}}
     assert report_as_dict(SimpleNamespace(to_dict=lambda: {"mode": "full"})) == {"mode": "full"}
+
+
+def test_resolve_llm_api_key_header_wins_body_requires_flag(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("API_ALLOW_CLIENT_LLM_KEY", raising=False)
+    get_api_settings.cache_clear()
+    assert resolve_llm_api_key("body-key", "header-key") == "header-key"
+    assert resolve_llm_api_key("body-key", None) is None
+
+    monkeypatch.setenv("API_ALLOW_CLIENT_LLM_KEY", "true")
+    get_api_settings.cache_clear()
+    assert resolve_llm_api_key("body-key", None) == "body-key"
+    assert resolve_llm_api_key("body-key", "header-key") == "header-key"
+
+
+def test_create_pipeline_applies_and_survives_perspective(monkeypatch: pytest.MonkeyPatch) -> None:
+    rec = SimpleNamespace(
+        selectable={
+            "llm_model": "mistral/test-model",
+            "provider": "openrouter",
+            "deep_analysis": True,
+        }
+    )
+    cache = MagicMock()
+    with patch("src.llm.paid_model_advisor.recommend_for_perspective", return_value=rec):
+        pipe = create_pipeline(
+            cache=cache,
+            analysis_perspective="holistic_deep",
+            provider="auto",
+        )
+    assert pipe.llm_model == "mistral/test-model"
+    assert pipe.provider == "openrouter"
+    assert pipe.deep_analysis is True
+    assert pipe.use_mistral_llm is True
+
+    with patch(
+        "src.llm.paid_model_advisor.recommend_for_perspective",
+        side_effect=RuntimeError("catalog down"),
+    ):
+        fallback = create_pipeline(
+            cache=cache,
+            analysis_perspective="holistic_deep",
+            provider="lmstudio",
+        )
+    assert fallback.provider == "lmstudio"
+    assert fallback.use_mistral_llm is False
+
+
+def test_calls_save_value_error_is_422(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    monkeypatch.delenv("SENTIMENT_API_KEY", raising=False)
+    monkeypatch.setenv("API_STATE_DIR", str(tmp_path))
+    get_api_settings.cache_clear()
+    scoped = TestClient(create_app(), raise_server_exceptions=False)
+    with patch.object(
+        scoped.app.state.call_store, "save", side_effect=ValueError("Invalid call id")
+    ):
+        created = scoped.post("/calls", json={"id": "ok-id", "transcript": {}})
+        updated = scoped.put("/calls/ok-id", json={"id": "ok-id", "transcript": {}})
+    assert created.status_code == 422
+    assert created.json()["error_code"] == "validation_error"
+    assert updated.status_code == 422
+    assert updated.json()["error_code"] == "validation_error"

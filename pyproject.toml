@@ -40,6 +40,7 @@ sentimentanalys-download-asr = "src.install.asr_assets:main"
 min = ["transformers>=4.44.0", "torch>=2.2.0,<3.0", "sentencepiece>=0.1.99", "protobuf>=3.20.0"]
 install = ["pyyaml>=6.0.0", "keyring>=25.0.0"]
 cli = [
+    "scipy>=1.10",
     "pandas>=2.2.0",
     "typer>=0.12.3",
     "rich>=13.7.0",
@@ -111,6 +112,9 @@ dev = [
 diarize = [
     "pyannote.audio>=3.1.0",
     "torchaudio>=2.2.0",
+]
+diarize-onnx = [
+    "sherpa-onnx>=1.12.0",
 ]
 semantic = [
     "sentence-transformers>=3.0.0",

@@ -101,11 +101,13 @@ def test_upload_rejects_unsupported_format(monkeypatch: pytest.MonkeyPatch) -> N
     )
 
     assert response.status_code == 400
-    assert "unsupported file format" in response.json()["detail"].lower()
+    body = response.json()
+    assert "unsupported file format" in body["detail"].lower()
+    assert body["error_code"] == "validation_error"
 
 
 def test_upload_requires_media_root(monkeypatch: pytest.MonkeyPatch) -> None:
-    """POST /upload returns 500 when API_MEDIA_ROOT is not configured."""
+    """POST /upload returns 422 when API_MEDIA_ROOT is not configured."""
     monkeypatch.delenv("API_MEDIA_ROOT", raising=False)
     from src.api.settings import get_api_settings
 
@@ -117,8 +119,10 @@ def test_upload_requires_media_root(monkeypatch: pytest.MonkeyPatch) -> None:
         "/upload", files={"file": ("test.wav", io.BytesIO(b"fake"), "audio/wav")}
     )
 
-    assert response.status_code == 500
-    assert "media_root not set" in response.json()["detail"].lower()
+    assert response.status_code == 422
+    body = response.json()
+    assert body["error_code"] == "configuration_error"
+    assert "media_root not set" in body["detail"].lower()
 
 
 def test_upload_uses_uuid4_in_filename(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:

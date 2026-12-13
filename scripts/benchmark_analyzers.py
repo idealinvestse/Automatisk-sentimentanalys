@@ -43,6 +43,16 @@ def benchmark_sentiment(cfg: dict, *, backend: str = "heuristic") -> dict:
         return {"skipped": True, "reason": f"missing {testset}"}
     df = pd.read_csv(testset, encoding="utf-8")
     df["label"] = df["label"].str.strip().str.lower()
+    texts = df["text"].str.casefold().str.split().str.join(" ")
+    overlap = None
+    if cfg.get("train_file") and Path(cfg["train_file"]).is_file():
+        train = pd.read_csv(cfg["train_file"], usecols=["text"], encoding="utf-8")
+        overlap = int(texts.isin(train["text"].str.casefold().str.split().str.join(" ")).sum())
+        if overlap:
+            print(
+                f"WARNING: {overlap}/{len(df)} validation rows occur in training data",
+                file=sys.stderr,
+            )
     metrics, _ = run_evaluation(
         df,
         profile="callcenter",
@@ -51,6 +61,8 @@ def benchmark_sentiment(cfg: dict, *, backend: str = "heuristic") -> dict:
     )
     return {
         "testset": str(testset),
+        "distinct_texts": int(texts.nunique()),
+        "rows_in_training": overlap,
         "backend": backend,
         "accuracy": metrics["accuracy"],
         "macro_f1": metrics["macro_f1"],

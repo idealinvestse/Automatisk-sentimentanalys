@@ -29,12 +29,13 @@ import logging
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .core.models import Segment
+from .core.turns import speaker_role
 from .llm.pii_redactor import redact_segments
 from .llm.schemas import EvidenceSpan
 
@@ -52,19 +53,31 @@ class QACriterionResult(BaseModel):
     id: str
     description: str
     weight: float
-    score: float = Field(
-        ...,
+    score: float | None = Field(
+        default=None,
         ge=0.0,
         le=1.0,
-        description="Normalized 0-1 for this criterion (weighted into overall).",
+        description="Normalized 0-1 for this criterion (None when not_evaluable).",
     )
-    passed: bool
+    passed: bool | None = None
+    status: Literal["passed", "failed", "not_evaluable"] = "failed"
+    reason: str | None = None
     detection_method: str  # rule-based | llm | hybrid
     evidence: list[str] = Field(
         default_factory=list, description="Human readable evidence snippets."
     )
     evidence_spans: list[EvidenceSpan] = Field(default_factory=list)
     llm_used: bool = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def _sync_default_status(cls, data: Any) -> Any:
+        if isinstance(data, dict) and "status" not in data:
+            copied = dict(data)
+            p = copied.get("passed")
+            copied["status"] = "not_evaluable" if p is None else ("passed" if p else "failed")
+            return copied
+        return data
 
 
 class QAScoreResult(BaseModel):
@@ -74,15 +87,23 @@ class QAScoreResult(BaseModel):
 
     scorecard_name: str
     scorecard_version: str
-    overall_qa_score: float = Field(
-        ..., ge=0.0, le=100.0, description="Weighted total score 0-100."
+    overall_qa_score: float | None = Field(
+        default=None,
+        ge=0.0,
+        le=100.0,
+        description="Weighted total score 0-100 across evaluable criteria (None when not_evaluable).",
     )
-    passed: bool
+    passed: bool | None = None
+    status: Literal["passed", "failed", "not_evaluable"] = "failed"
     passed_criteria: list[str] = Field(default_factory=list)
     failed_criteria: list[str] = Field(default_factory=list)
+    not_evaluable_criteria: list[str] = Field(default_factory=list)
+    evaluable_criteria_count: int = 0
+    coverage: float = Field(default=0.0, ge=0.0, le=1.0)
+    not_evaluable_reason: str | None = None
     risk_level: str = Field(
         "medium",
-        description="low | medium | high | critical (based on failed high-weight + compliance).",
+        description="low | medium | high | critical | unknown (based on failed high-weight + compliance).",
     )
     compliance_flags: list[str] = Field(default_factory=list)
     criteria_results: list[QACriterionResult]
@@ -92,10 +113,28 @@ class QAScoreResult(BaseModel):
     )
     computed_at: str
 
+    @model_validator(mode="before")
+    @classmethod
+    def _sync_default_status(cls, data: Any) -> Any:
+        if isinstance(data, dict) and "status" not in data:
+            copied = dict(data)
+            p = copied.get("passed")
+            copied["status"] = "not_evaluable" if p is None else ("passed" if p else "failed")
+            return copied
+        return data
+
     @property
     def summary_for_coach(self) -> str:
         """Short actionable string for dashboard."""
-        return f"QA {self.overall_qa_score:.0f}/100 ({'PASS' if self.passed else 'FAIL'}) risk={self.risk_level} flags={len(self.compliance_flags)}"
+        if self.status == "not_evaluable" or self.overall_qa_score is None:
+            return (
+                f"QA ej bedömbart (reason={self.not_evaluable_reason or 'insufficient_evidence'}) "
+                f"coverage={self.coverage:.0%}"
+            )
+        return (
+            f"QA {self.overall_qa_score:.0f}/100 ({'PASS' if self.passed else 'FAIL'}) "
+            f"risk={self.risk_level} flags={len(self.compliance_flags)}"
+        )
 
 
 def load_scorecard(name_or_path: str = "standard_support_v1") -> dict[str, Any]:
@@ -157,68 +196,85 @@ def _local_compliance_flags(local_signals: dict[str, Any] | None) -> list[str]:
 
 def _apply_local_signal_adjustment(
     criterion_id: str,
-    score: float,
-    passed: bool,
+    score: float | None,
+    passed: bool | None,
     local_signals: dict[str, Any] | None,
-) -> tuple[float, bool]:
-    """Blend quantitative Fas 4.1 signals into selected QA criteria."""
-    if not local_signals:
+    *,
+    has_target_turns: bool = True,
+) -> tuple[float | None, bool | None]:
+    """Blend quantitative Fas 4.1 signals into evaluable QA criteria."""
+    if not local_signals or not has_target_turns:
         return score, passed
 
-    if criterion_id == "empathy":
+    if criterion_id == "empathy" and score is not None and passed is not None:
         emp = _local_empathy_score(local_signals)
         if emp is not None:
             blended = round(0.7 * score + 0.3 * emp, 3)
             return blended, blended >= 0.5
 
-    if criterion_id in {"no_promises_broken", "tone_professional", "compliance_script"}:
-        flags = _local_compliance_flags(local_signals)
-        if flags:
-            penalized = min(score, 0.4)
-            return penalized, False
+    relevant_flags = {
+        "no_promises_broken": {"unauthorized_promise"},
+        "tone_professional": {"unauthorized_promise", "unprofessional_tone"},
+        "compliance_script": {"script_violation"},
+    }
+    if relevant_flags.get(criterion_id, set()).intersection(_local_compliance_flags(local_signals)):
+        return min(1.0 if score is None else score, 0.4), False
 
     return score, passed
+
+
+def _segment_role(seg: dict[str, Any] | Segment, role_map: dict[str, str] | None) -> str:
+    data = seg if isinstance(seg, dict) else seg.to_dict()
+    if not str(data.get("text") or "").strip() or data.get("speaker_confidence") == 0:
+        return "unknown"
+    if data.get("speaker_source") in {"vad_unassigned", "abstain"}:
+        return "unknown"
+    sp = (
+        seg.get("speaker") if isinstance(seg, dict) else getattr(seg, "speaker", None)
+    ) or "UNKNOWN"
+    return speaker_role(sp, role_map)
+
+
+def _has_role_turns(
+    segments: Sequence[dict[str, Any] | Segment],
+    role_map: dict[str, str] | None,
+    target_role: str,
+) -> bool:
+    return any(_segment_role(seg, role_map) == target_role for seg in segments)
 
 
 def _compute_rule_based(
     criterion: dict[str, Any],
     segments: Sequence[dict[str, Any] | Segment],
     role_map: dict[str, str] | None,
-) -> tuple[float, bool, list[str], list[EvidenceSpan]]:
-    """Pure rule-based scoring. Returns (score 0-1, passed, evidence_texts, spans)."""
+) -> tuple[float | None, bool | None, list[str], list[EvidenceSpan]]:
+    """Pure rule-based scoring. Returns (score 0-1 or None, passed or None, evidence_texts, spans)."""
     kw = criterion.get("keywords", []) or []
+    greeting = criterion.get("id") == "greeting"
+    required_role = "agent" if greeting else (criterion.get("speaker_role") or "agent")
+    if not _has_role_turns(segments, role_map, required_role):
+        return None, None, [f"Ej bedömbart: ingen identifierad {required_role} i samtalet"], []
+    if not kw:
+        return None, None, ["Ej bedömbart: saknar nyckelord och kräver språkmodell"], []
+
     hits = []
     spans: list[EvidenceSpan] = []
     for i, seg in enumerate(segments):
         txt = seg.get("text", "") if isinstance(seg, dict) else getattr(seg, "text", "")
-        sp = (
-            seg.get("speaker") if isinstance(seg, dict) else getattr(seg, "speaker", None)
-        ) or "UNKNOWN"
-        role = role_map.get(sp, sp) if role_map else sp
+        role = _segment_role(seg, role_map)
+        if role != required_role:
+            continue
+        if greeting:
+            passed = _text_has_any(txt, kw)
+            evidence = [_make_evidence_span(txt, role, i)] if passed else []
+            return float(passed), passed, [f"First agent: {txt[:60]}"], evidence
         if _text_has_any(txt, kw):
             hits.append(f"[{role}] {txt[:80]}")
             spans.append(_make_evidence_span(txt, role, i))
-    if not kw:
-        # no keywords -> neutral pass for rule
-        return 0.7, True, ["no keywords defined; treated as partial pass"], []
 
-    # For greeting: must be in first agent turn
-    if criterion.get("id") == "greeting":
-        first_agent = ""
-        for seg in segments:
-            spk = seg.get("speaker") if isinstance(seg, dict) else getattr(seg, "speaker", "")
-            r = role_map.get(str(spk) if spk is not None else "", "") if role_map else ""
-            if "agent" in str(r).lower():
-                first_agent = (
-                    seg.get("text", "") if isinstance(seg, dict) else getattr(seg, "text", "")
-                )
-                break
-        passed = _text_has_any(first_agent, kw)
-        sc = 1.0 if passed else 0.0
-        ev = [f"First agent: {first_agent[:60]}"] if first_agent else ["No agent greeting found"]
-        return sc, passed, ev, spans[:1] if spans else []
+    if greeting:
+        return 0.0, False, ["No agent greeting found"], []
 
-    # generic: at least one hit -> full, partial if some
     passed = len(hits) > 0
     sc = min(1.0, len(hits) / 2.0) if hits else 0.0
     return sc, passed, hits[:3], spans[:3]
@@ -230,25 +286,39 @@ def _score_with_llm_if_needed(
     role_map: dict[str, str] | None,
     analyzer: Any | None = None,  # ConversationMistralAnalyzer or None
     profile_name: str = "callcenter",
-) -> tuple[float, bool, list[str], list[EvidenceSpan], bool]:
-    """If detection_method requires LLM, call it (via analyzer if provided, else stub).
+) -> tuple[float | None, bool | None, list[str], list[EvidenceSpan], bool]:
+    """If detection_method requires LLM, call it (via analyzer if provided, else rule/not_evaluable).
 
     Returns (score, passed, evidence, spans, llm_used).
-    For hybrid: rules first, LLM only on borderline.
+    For hybrid: rules first, LLM on borderline, high-weight, or rule-not_evaluable cases.
     """
     method = (criterion.get("detection_method") or "rule-based").lower()
     if method == "rule-based":
         sc, pas, ev, sp = _compute_rule_based(criterion, segments, role_map)
         return sc, pas, ev, sp, False
 
+    target_role = (
+        "agent" if criterion.get("id") == "greeting" else (criterion.get("speaker_role") or "agent")
+    )
+    if not _has_role_turns(segments, role_map, target_role):
+        return (
+            None,
+            None,
+            [f"Ej bedömbart: ingen identifierad {target_role} i samtalet"],
+            [],
+            False,
+        )
+
     # Always compute rule baseline first
     rule_sc, rule_pas, rule_ev, rule_sp = _compute_rule_based(criterion, segments, role_map)
 
-    # hybrid: rule first, LLM only for borderline or high-weight nuanced cases (per plan 4.2.1)
+    # hybrid: rule first, LLM only for borderline, high-weight, or un-keyworded cases
     if method == "hybrid":
-        is_borderline = rule_sc > 0.2 and rule_sc < 0.85
+        if analyzer is None:
+            return rule_sc, rule_pas, rule_ev, rule_sp, False
+        is_borderline = rule_sc is not None and 0.2 < rule_sc < 0.85
         high_weight = float(criterion.get("weight", 0)) >= 15
-        if not (is_borderline or high_weight) or analyzer is None:
+        if rule_sc is not None and not (is_borderline or high_weight):
             return rule_sc, rule_pas, rule_ev, rule_sp, False
         # else fall through to LLM for nuance / confirmation
 
@@ -342,8 +412,10 @@ Returnera exakt:
                 "LLM QA scoring failed for %s, falling back to rule: %s", criterion.get("id"), e
             )
 
-    # Fallback: pure rule even for llm/hybrid (or stub)
+    # Fallback: rule baseline when available, otherwise not_evaluable
     sc, pas, ev, sp = _compute_rule_based(criterion, segments, role_map)
+    if sc is None or pas is None:
+        return None, None, ["Ej bedömbart: språkmodell ej tillgänglig"], [], False
     if method == "llm":
         # penalize a bit for no LLM
         sc = min(sc, 0.6)
@@ -381,6 +453,7 @@ class QAScorer:
         crit_results: list[QACriterionResult] = []
         llm_used_list: list[str] = []
         total_weight = 0.0
+        evaluable_weight = 0.0
         weighted_sum = 0.0
         all_flags: list[str] = []
 
@@ -391,11 +464,15 @@ class QAScorer:
             else:
                 seg_dicts.append(s.to_dict())
 
+        has_agent_turns = _has_role_turns(seg_dicts, role_map, "agent")
+
         for c in criteria:
             cid = c.get("id", "unknown")
             w = float(c.get("weight", 5))
             total_weight += w
             method = c.get("detection_method", "rule-based")
+            target_role = "agent" if cid == "greeting" else (c.get("speaker_role") or "agent")
+            has_target = _has_role_turns(seg_dicts, role_map, target_role)
 
             if method in ("llm", "hybrid"):
                 sc, pas, ev, spans, used_llm = _score_with_llm_if_needed(
@@ -407,51 +484,88 @@ class QAScorer:
                 sc, pas, ev, spans = _compute_rule_based(c, seg_dicts, role_map)
                 used_llm = False
 
-            sc, pas = _apply_local_signal_adjustment(cid, sc, pas, local_signals)
+            sc, pas = _apply_local_signal_adjustment(
+                cid, sc, pas, local_signals, has_target_turns=has_target
+            )
 
-            weighted_sum += sc * w
+            if sc is None or pas is None:
+                crit_status: Literal["passed", "failed", "not_evaluable"] = "not_evaluable"
+                crit_reason: str | None = (
+                    f"no_{target_role}_turns" if not has_target else "requires_llm_unavailable"
+                )
+                crit_score: float | None = None
+                crit_passed: bool | None = None
+            else:
+                crit_status = "passed" if pas else "failed"
+                crit_reason = None
+                crit_score = round(sc, 3)
+                crit_passed = bool(pas)
+                evaluable_weight += w
+                weighted_sum += sc * w
+                if not pas and w >= 10:
+                    all_flags.append(f"{cid}: {c.get('description')}")
 
             cr = QACriterionResult(
                 id=cid,
                 description=c.get("description", ""),
                 weight=w,
-                score=round(sc, 3),
-                passed=pas,
+                score=crit_score,
+                passed=crit_passed,
+                status=crit_status,
+                reason=crit_reason,
                 detection_method=method,
                 evidence=ev,
                 evidence_spans=spans,
                 llm_used=used_llm,
             )
             crit_results.append(cr)
-            if not pas and w >= 10:
-                all_flags.append(f"{cid}: {c.get('description')}")
 
-        overall = (weighted_sum / max(1.0, total_weight)) * 100.0 if total_weight > 0 else 50.0
-        overall = round(overall, 1)
-        passed = overall >= self.threshold
+        passed_ids = [cr.id for cr in crit_results if cr.status == "passed"]
+        failed_ids = [cr.id for cr in crit_results if cr.status == "failed"]
+        not_eval_ids = [cr.id for cr in crit_results if cr.status == "not_evaluable"]
+        coverage = round(evaluable_weight / total_weight, 3) if total_weight > 0 else 0.0
 
-        passed_ids = [cr.id for cr in crit_results if cr.passed]
-        failed_ids = [cr.id for cr in crit_results if not cr.passed]
+        if evaluable_weight <= 0.0:
+            overall: float | None = None
+            passed: bool | None = None
+            overall_status: Literal["passed", "failed", "not_evaluable"] = "not_evaluable"
+            risk = "unknown"
+            not_eval_reason: str | None = (
+                "no_agent_turns" if not has_agent_turns else "no_evaluable_criteria"
+            )
+        else:
+            overall = round((weighted_sum / evaluable_weight) * 100.0, 1)
+            passed = overall >= self.threshold
+            overall_status = "passed" if passed else "failed"
+            not_eval_reason = None
+            high_weight_failed = sum(
+                1 for cr in crit_results if cr.status == "failed" and cr.weight >= 15
+            )
+            risk = "low"
+            if high_weight_failed >= 2 or overall < 50:
+                risk = "critical"
+            elif high_weight_failed >= 1 or overall < self.threshold:
+                risk = "high"
+            elif overall < 85:
+                risk = "medium"
 
-        # risk
-        high_weight_failed = sum(1 for cr in crit_results if not cr.passed and cr.weight >= 15)
-        risk = "low"
-        if high_weight_failed >= 2 or overall < 50:
-            risk = "critical"
-        elif high_weight_failed >= 1 or overall < self.threshold:
-            risk = "high"
-        elif overall < 85:
-            risk = "medium"
-
-        evidence_sum = f"{len(passed_ids)} passed, {len(failed_ids)} failed. LLM criteria: {llm_used_list or 'none'}"
+        evidence_sum = (
+            f"{len(passed_ids)} passed, {len(failed_ids)} failed, "
+            f"{len(not_eval_ids)} not_evaluable. LLM criteria: {llm_used_list or 'none'}"
+        )
 
         res = QAScoreResult(
             scorecard_name=self.name,
             scorecard_version=self.version,
             overall_qa_score=overall,
             passed=passed,
+            status=overall_status,
             passed_criteria=passed_ids,
             failed_criteria=failed_ids,
+            not_evaluable_criteria=not_eval_ids,
+            evaluable_criteria_count=len(passed_ids) + len(failed_ids),
+            coverage=coverage,
+            not_evaluable_reason=not_eval_reason,
             risk_level=risk,
             compliance_flags=all_flags,
             criteria_results=crit_results,
@@ -459,11 +573,13 @@ class QAScorer:
             llm_criteria_used=llm_used_list,
             computed_at=datetime.now(UTC).isoformat(),
         )
+        score_log = f"{overall:.1f}" if overall is not None else "n/a"
         logger.info(
-            "QA scoring complete | scorecard=%s v%s score=%.1f passed=%s risk=%s llm_criteria=%s",
+            "QA scoring complete | scorecard=%s v%s status=%s score=%s passed=%s risk=%s llm_criteria=%s",
             self.name,
             self.version,
-            overall,
+            overall_status,
+            score_log,
             passed,
             risk,
             llm_used_list or "-",
@@ -493,7 +609,14 @@ def score_call_with_default_scorecard(
         return result.model_dump()
     except Exception as e:
         logger.error("QA scoring failed: %s", e)
-        return {"error": str(e), "overall_qa_score": 0.0, "passed": False, "risk_level": "unknown"}
+        return {
+            "error": str(e),
+            "overall_qa_score": None,
+            "passed": None,
+            "status": "not_evaluable",
+            "not_evaluable_reason": "qa_error",
+            "risk_level": "unknown",
+        }
 
 
 __all__ = ["QAScorer", "QAScoreResult", "load_scorecard", "score_call_with_default_scorecard"]

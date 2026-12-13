@@ -17,6 +17,41 @@ ROLE_MAP = {"SPEAKER_0": "customer", "SPEAKER_1": "agent"}
 
 
 class TestComplianceQA:
+    def test_unknown_speaker_is_not_a_failed_agent(self) -> None:
+        from src.alerting import run_alerts_on_results
+
+        qa = QAScorer().score_conversation([{"speaker": "UNKNOWN", "text": "Okej."}])
+        assert qa.status == "not_evaluable"
+        assert qa.overall_qa_score is None and qa.passed is None
+        assert qa.coverage == 0
+        assert not qa.passed_criteria and not qa.failed_criteria
+        assert all(c.score is None and c.passed is None for c in qa.criteria_results)
+        assert run_alerts_on_results({"qa": qa.model_dump()}) == []
+
+    def test_local_score_excludes_unavailable_criteria(self) -> None:
+        qa = QAScorer().score_conversation(SEGMENTS, role_map=ROLE_MAP)
+        assert 0 < qa.coverage < 1
+        assert "resolution" in qa.not_evaluable_criteria
+        assert not set(qa.not_evaluable_criteria).intersection(
+            qa.failed_criteria + qa.passed_criteria
+        )
+
+    def test_unrelated_flag_cannot_supply_missing_evidence(self) -> None:
+        """A missing greeting says nothing about promises or tone."""
+        qa = QAScorer().score_conversation(
+            SEGMENTS,
+            role_map=ROLE_MAP,
+            local_signals={"agent_assessment": {"compliance_flags": ["missing_greeting"]}},
+        )
+        assert "tone_professional" in qa.not_evaluable_criteria
+
+    def test_zero_speaker_support_cannot_supply_agent_evidence(self) -> None:
+        """A stale agent label with zero support must not affect scoring."""
+        qa = QAScorer().score_conversation(
+            [{"speaker": "agent", "speaker_confidence": 0.0, "text": "Hej!"}]
+        )
+        assert qa.status == "not_evaluable"
+
     def test_load_scorecard(self):
         card = load_scorecard("standard_support_v1")
         assert "criteria" in card

@@ -252,3 +252,175 @@ def audio_compare(
         console.print(f"  providers: {', '.join(report.providers)}")
     if report.errors:
         raise typer.Exit(code=1)
+
+
+@audio_app.command("diarize-eval")
+def audio_diarize_eval(
+    reference_file: str = typer.Argument(..., help="JSON/YAML file with ReferenceCall items"),
+    baseline: str = typer.Option("abstain", "--baseline", help="Baseline diarization backend"),
+    candidate: str = typer.Option("pyannote", "--candidate", help="Candidate diarization backend"),
+    device: str = typer.Option("cpu", "--device"),
+    backend: str = typer.Option("faster", "--backend"),
+    model: str = typer.Option("kb-whisper-large", "--model"),
+    language: str = typer.Option("sv", "--language"),
+    num_speakers: int | None = typer.Option(
+        None,
+        "--num-speakers",
+        help="Optional fixed speaker count (omit for auto)",
+    ),
+    baseline_num_speakers: int | None = typer.Option(
+        None,
+        "--baseline-num-speakers",
+        help="Override speaker count only for baseline",
+    ),
+    candidate_num_speakers: int | None = typer.Option(
+        None,
+        "--candidate-num-speakers",
+        help="Override speaker count only for candidate",
+    ),
+    speed_only: bool = typer.Option(False, "--speed-only"),
+    output: str | None = typer.Option(None, "--output"),
+) -> None:
+    """Compare two diarization presets using fixed-role turn evaluation and cpWER."""
+    from .audio_runner import compare_diarization_baselines
+    from .diarization_eval import load_reference_calls, save_diarization_comparison_report
+
+    calls = load_reference_calls(reference_file)
+    report = compare_diarization_baselines(
+        calls,
+        baseline_config={
+            "name": f"baseline_{baseline}",
+            "asr_backend": backend,
+            "asr_model": model,
+            "diarization_backend": baseline,
+            "num_speakers": baseline_num_speakers
+            if baseline_num_speakers is not None
+            else num_speakers,
+        },
+        candidate_config={
+            "name": f"candidate_{candidate}",
+            "asr_backend": backend,
+            "asr_model": model,
+            "diarization_backend": candidate,
+            "num_speakers": candidate_num_speakers
+            if candidate_num_speakers is not None
+            else num_speakers,
+        },
+        device=device,
+        language=language,
+        num_speakers=num_speakers,
+        speed_only=speed_only,
+    )
+    out = output or _default_output("diarize_eval")
+    save_diarization_comparison_report(report, out)
+
+    table = Table(title="Diarization Evaluation Summary")
+    table.add_column("Run")
+    table.add_column("Correct/100")
+    table.add_column("Wrong/100")
+    table.add_column("Coverage")
+    table.add_column("cpWER")
+    for label, summary in (
+        (report.baseline_name, report.baseline_summary),
+        (report.candidate_name, report.candidate_summary),
+    ):
+        table.add_row(
+            label,
+            f"{summary.correct_per_100:.2f}",
+            f"{summary.wrong_per_100:.2f}",
+            f"{summary.coverage:.3f}",
+            f"{summary.mean_cpwer:.3f}" if summary.mean_cpwer is not None else "-",
+        )
+    console.print(table)
+    console.print(f"[cyan]Accepted:[/cyan] {report.accepted} | reasons={report.rejection_reasons}")
+
+
+@audio_app.command("diarize-probe")
+def audio_diarize_probe(
+    files: list[str] | None = typer.Option(
+        None,
+        "--file",
+        help="Explicit audio file path (repeatable). Uses --pack when omitted.",
+    ),
+    pack: str = typer.Option(
+        "sv_callcenter", "--pack", help="Catalog pack id when --file is omitted"
+    ),
+    backends: str = typer.Option(
+        "heuristic,sherpa_onnx,pyannote",
+        "--backends",
+        help="Comma-separated diarization backends to probe",
+    ),
+    speakers: str = typer.Option(
+        "auto,2",
+        "--speakers",
+        help="Comma-separated speaker count modes (e.g. 'auto,2')",
+    ),
+    asr_backend: str = typer.Option("faster", "--asr-backend"),
+    asr_model: str = typer.Option("kb-whisper-large", "--asr-model"),
+    device: str = typer.Option("cuda", "--device"),
+    language: str = typer.Option("sv", "--language"),
+    profile: str = typer.Option("callcenter", "--profile"),
+    preprocess_mode: str = typer.Option("callcenter", "--preprocess-mode"),
+    cold_start: bool = typer.Option(True, "--cold-start/--warm-only"),
+    output: str | None = typer.Option(None, "--output"),
+    audio_root: str | None = typer.Option(None, "--audio-root"),
+) -> None:
+    """Run privacy-safe mono diarization probe (metrics only, zero transcript text)."""
+    from .audio_runner import probe_diarization_audio
+
+    resolved_paths: list[str] = list(files or [])
+    if not resolved_paths:
+        catalog = load_catalog(audio_root)
+        samples = catalog.discover(SampleFilter(pack_ids=[pack]))
+        resolved_paths = [str(s.path) for s in samples if not getattr(s.metadata, "skip_ml", False)]
+
+    if not resolved_paths:
+        console.print("[red]Inga ljudfiler hittades för diarize-probe.[/red]")
+        raise typer.Exit(code=1)
+
+    backend_list = _split_csv(backends) or ["heuristic", "sherpa_onnx", "pyannote"]
+    mode_tokens = _split_csv(speakers) or ["auto", "2"]
+    speaker_modes: list[int | None] = []
+    for tok in mode_tokens:
+        if tok.lower() in {"auto", "none"}:
+            speaker_modes.append(None)
+        else:
+            speaker_modes.append(int(tok))
+
+    payload = probe_diarization_audio(
+        resolved_paths,
+        backends=backend_list,
+        num_speakers_modes=speaker_modes,
+        asr_backend=asr_backend,
+        asr_model=asr_model,
+        device=device,
+        language=language,
+        profile=profile,
+        preprocess_mode=preprocess_mode,
+        cold_start=cold_start,
+    )
+    out = output or _default_output("diarize_probe")
+    _save_report(out, payload)
+
+    table = Table(title="Mono Diarization Probe (privacy-safe)")
+    table.add_column("Preset")
+    table.add_column("OK/Files")
+    table.add_column("Cold (s)")
+    table.add_column("Warm (s)")
+    table.add_column("Mean RTF")
+    table.add_column("Assigned %")
+    table.add_column("QA Eval")
+    for key, stats in payload.get("summary", {}).items():
+        assigned = stats.get("mean_assigned_ratio")
+        table.add_row(
+            key,
+            f"{stats.get('n_ok', 0)}/{stats.get('n_files', 0)}",
+            f"{stats['cold_latency_s']:.3f}" if stats.get("cold_latency_s") is not None else "-",
+            f"{stats['warm_mean_latency_s']:.3f}"
+            if stats.get("warm_mean_latency_s") is not None
+            else "-",
+            f"{stats['mean_diar_rtf']:.3f}" if stats.get("mean_diar_rtf") is not None else "-",
+            f"{assigned * 100:.1f}%" if assigned is not None else "-",
+            str(stats.get("qa_evaluable_calls", 0)),
+        )
+    console.print(table)

@@ -595,13 +595,20 @@ def register_audio_commands(app: typer.Typer) -> None:
                         for h in hints[:2]:
                             console.print(f"  - {h}")
                 qa = res.get("qa") or res.get("compliance_qa") or {}
-                if qa and isinstance(qa, dict) and "overall_qa_score" in qa:
-                    console.print(
-                        f"[bold green]QA / Compliance (Fas4):[/bold green] "
-                        f"{qa.get('overall_qa_score', 0):.1f}/100 "
-                        f"passed={qa.get('passed')} risk={qa.get('risk_level')} "
-                        f"flags={len(qa.get('compliance_flags', []))}"
-                    )
+                if qa and isinstance(qa, dict) and ("overall_qa_score" in qa or "status" in qa):
+                    raw_score = qa.get("overall_qa_score")
+                    if qa.get("status") == "not_evaluable" or raw_score is None:
+                        console.print(
+                            f"[yellow]QA / Compliance (Fas4):[/yellow] "
+                            f"Ej bedömbart (reason={qa.get('not_evaluable_reason') or 'insufficient_evidence'})"
+                        )
+                    else:
+                        console.print(
+                            f"[bold green]QA / Compliance (Fas4):[/bold green] "
+                            f"{float(raw_score):.1f}/100 "
+                            f"passed={qa.get('passed')} risk={qa.get('risk_level')} "
+                            f"flags={len(qa.get('compliance_flags', []))}"
+                        )
 
                 ok += 1
                 progress.advance(task, 1)

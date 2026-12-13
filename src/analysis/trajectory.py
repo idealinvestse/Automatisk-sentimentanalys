@@ -6,26 +6,13 @@ import logging
 from typing import Any
 
 from ..core.models import AnalysisContext
+from ..core.turns import signed_sentiment, speaker_role
 from .base import Analyzer
 from .registry import register_analyzer
 
 logger = logging.getLogger(__name__)
 
 _ESCALATION_EMOTIONS = frozenset({"frustration", "ilska", "besvikelse", "oro"})
-
-
-def _customer_speakers(role_result: dict[str, Any]) -> set[str]:
-    roles = role_result.get("roles") if isinstance(role_result, dict) else {}
-    if not isinstance(roles, dict):
-        return set()
-    return {sp for sp, role in roles.items() if str(role).lower() == "customer"}
-
-
-def _is_customer_turn(seg: Any, customer_speakers: set[str]) -> bool:
-    if not customer_speakers:
-        return True
-    speaker = getattr(seg, "speaker", None)
-    return speaker in customer_speakers
 
 
 @register_analyzer("trajectory")
@@ -42,7 +29,7 @@ class TrajectoryAnalyzer(Analyzer):
         sentiment_results = ctx.results.get("sentiment", []) or []
         emotion_results = ctx.results.get("emotion", []) or []
         role_result = ctx.results.get("role") or {}
-        customer_speakers = _customer_speakers(role_result)
+        roles = role_result.get("roles", role_result) if isinstance(role_result, dict) else {}
 
         customer_sentiment_trend: list[float] = []
         escalation_event_details: list[dict[str, Any]] = []
@@ -51,21 +38,18 @@ class TrajectoryAnalyzer(Analyzer):
         prev_customer_score: float | None = None
 
         for i, seg in enumerate(ctx.segments or []):
-            if not _is_customer_turn(seg, customer_speakers):
+            if speaker_role(seg.speaker, roles) != "customer":
                 continue
 
-            sent = sentiment_results[i] if i < len(sentiment_results) else {}
-            score = float(sent.get("score", 0)) if isinstance(sent, dict) else 0.0
-            label = (
-                str(sent.get("label", "neutral")).lower() if isinstance(sent, dict) else "neutral"
-            )
-            if label in ("negativ", "negative"):
-                score = -abs(score)
-            elif label in ("positiv", "positive"):
-                score = abs(score)
-            customer_sentiment_trend.append(score)
+            score = None
+            if isinstance(sentiment_results, list) and i < len(sentiment_results):
+                score = signed_sentiment(sentiment_results[i])
 
-            emo = emotion_results[i] if i < len(emotion_results) else {}
+            emo = (
+                emotion_results[i]
+                if isinstance(emotion_results, list) and i < len(emotion_results)
+                else {}
+            )
             primary = str(emo.get("primary", "neutral")) if isinstance(emo, dict) else "neutral"
             emo_score = 0.0
             if isinstance(emo, dict) and emo.get("scores"):
@@ -85,6 +69,10 @@ class TrajectoryAnalyzer(Analyzer):
                     peak_frustration_score = emo_score
                     peak_frustration_turn = i
 
+            if score is None:
+                prev_customer_score = None
+                continue
+            customer_sentiment_trend.append(score)
             if prev_customer_score is not None and score < prev_customer_score - 0.3:
                 escalation_event_details.append(
                     {

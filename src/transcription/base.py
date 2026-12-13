@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import os
 from dataclasses import replace
-from typing import Protocol
+from typing import Any, Protocol
 
 from ..core.models import Segment, Transcript
 
@@ -62,9 +62,9 @@ def format_hotwords_for_asr(hotwords: list[str] | str | None) -> str | None:
 
 
 def _resolve_diarization_backend(diarization_backend: str | None) -> str:
-    """Pick pyannote when HF token is set and pyannote is importable; else heuristic."""
+    """Resolve diarization backend explicitly or pick pyannote when token is set; else heuristic."""
     if diarization_backend is not None:
-        return diarization_backend
+        return str(diarization_backend).strip().lower().replace("-", "_")
     token = os.getenv("HF_TOKEN") or os.getenv("HUGGINGFACE_HUB_TOKEN")
     if token:
         from ..diarization import _HAS_PYANNOTE
@@ -80,6 +80,8 @@ def add_diarization(
     diarize: bool,
     num_speakers: int | None,
     diarization_backend: str | None = None,
+    device: str | None = None,
+    hf_token: str | None = None,
 ) -> Transcript:
     """Add speaker diarization to a Transcript object if requested.
 
@@ -91,7 +93,12 @@ def add_diarization(
         from ..diarization import DiarizationPipeline
 
         backend = _resolve_diarization_backend(diarization_backend)
-        dp = DiarizationPipeline(backend=backend)
+        dp_kwargs: dict[str, Any] = {"backend": backend}
+        if device is not None:
+            dp_kwargs["device"] = device
+        if hf_token is not None:
+            dp_kwargs["hf_token"] = hf_token
+        dp = DiarizationPipeline(**dp_kwargs)
         diar_result = dp.diarize(audio_path, num_speakers=num_speakers)
 
         # Convert transcript segments to dicts as expected by assign_speakers_to_segments
@@ -137,6 +144,7 @@ class Transcriber(Protocol):
         initial_prompt: str | None = None,
         preprocess: bool = False,
         preprocess_mode: str | None = None,
+        diarization_backend: str | None = None,
     ) -> Transcript:
         """Transcribe an audio file and return a Transcript object.
 

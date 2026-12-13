@@ -22,6 +22,7 @@ from collections.abc import Callable
 from typing import Any
 
 from ..core.models import AnalysisContext
+from ..core.turns import speaker_role
 from .base import Analyzer
 from .registry import register_analyzer
 
@@ -57,7 +58,9 @@ AGENT_GREETING_PATTERNS = [
     "hej och välkommen",
     "tack för att du ringer",
     "mitt namn är",
-    "kundtjänst",
+    "du talar med",
+    "teknisk support, hej",
+    "jag kan hjälpa till med",
     "hur kan jag hjälpa",
 ]
 CUSTOMER_OPENER_PATTERNS = [
@@ -87,13 +90,62 @@ def _score_speaker_role(segments: list[Any], speaker: str) -> tuple[int, int]:
     return agent_score, customer_score
 
 
-def _role_from_speaker(sp: str) -> str:
-    low = (sp or "").lower()
-    if "agent" in low or "handlägg" in low:
-        return "agent"
-    if "customer" in low or "kund" in low:
-        return "customer"
-    return "unknown"
+def infer_roles_with_support(
+    segments: list[Any],
+) -> tuple[dict[str, str], dict[str, float], dict[str, str]]:
+    """Classify each speaker independently and return ``(roles, role_support, role_sources)``."""
+    by_speaker: dict[str, list[Any]] = {}
+    for seg in segments:
+        speaker = seg.get("speaker") if isinstance(seg, dict) else seg.speaker
+        if isinstance(speaker, str) and speaker.strip():
+            by_speaker.setdefault(speaker, []).append(seg)
+    roles: dict[str, str] = {}
+    role_support: dict[str, float] = {}
+    role_sources: dict[str, str] = {}
+    no_evidence: set[str] = set()
+    for speaker, turns in by_speaker.items():
+        role = speaker_role(speaker)
+        if role != "unknown":
+            roles[speaker] = role
+            role_support[speaker] = 1.0
+            role_sources[speaker] = "explicit_label"
+            continue
+        if speaker.strip().casefold() == "unknown":
+            roles[speaker] = "unknown"
+            role_support[speaker] = 0.0
+            role_sources[speaker] = "unknown"
+            continue
+
+        agent, customer = _score_speaker_role(turns, speaker)
+        if agent != customer:
+            role = "agent" if agent > customer else "customer"
+            roles[speaker] = role
+            role_support[speaker] = round(abs(agent - customer) / (agent + customer), 3)
+            role_sources[speaker] = "lexical_heuristic"
+        elif agent == 0:
+            roles[speaker] = "unknown"
+            role_support[speaker] = 0.0
+            role_sources[speaker] = "no_evidence"
+            no_evidence.add(speaker)
+        else:
+            roles[speaker] = "unknown"
+            role_support[speaker] = 0.0
+            role_sources[speaker] = "conflict_tie"
+
+    # Only a two-party conversation supports inferring the other side by exclusion.
+    if len(roles) == 2 and list(roles.values()).count("unknown") == 1:
+        missing = next(sp for sp, role in roles.items() if role == "unknown")
+        if missing in no_evidence:
+            roles[missing] = "customer" if "agent" in roles.values() else "agent"
+            role_support[missing] = 0.5
+            role_sources[missing] = "exclusion"
+    return roles, role_support, role_sources
+
+
+def infer_roles(segments: list[Any]) -> dict[str, str]:
+    """Classify each speaker independently, preserving explicit roles and ties."""
+    roles, _, _ = infer_roles_with_support(segments)
+    return roles
 
 
 @register_analyzer("role")
@@ -122,33 +174,20 @@ class RoleAnalyzer(Analyzer):
         Callers that only need map do: role_map = d.get("roles", d) if isinstance...
         """
         segments = ctx.segments or []
-        speakers = []
-        seen = set()
-        for s in segments:
-            sp = getattr(s, "speaker", None) or (s.get("speaker") if isinstance(s, dict) else None)
-            if sp and sp not in seen:
-                seen.add(sp)
-                speakers.append(sp)
-        speakers = sorted(seen)
+        roles, role_support, role_sources = infer_roles_with_support(segments)
 
-        roles: dict[str, str] = {}
-        if len(speakers) >= 2:
-            a0, c0 = _score_speaker_role(segments, speakers[0])
-            a1, c1 = _score_speaker_role(segments, speakers[1])
-            agent_score_0 = a0 - c0
-            agent_score_1 = a1 - c1
-            if agent_score_0 > agent_score_1:
-                roles[speakers[0]] = "agent"
-                roles[speakers[1]] = "customer"
-            elif agent_score_1 > agent_score_0:
-                roles[speakers[0]] = "customer"
-                roles[speakers[1]] = "agent"
+        # Annotate segment-level role provenance without altering ASR confidence.
+        for seg in segments:
+            if isinstance(seg, dict):
+                sp = seg.get("speaker")
+                if isinstance(sp, str) and sp in roles:
+                    seg["role_confidence"] = role_support[sp]
+                    seg["role_source"] = role_sources[sp]
             else:
-                roles[speakers[0]] = "agent"
-                roles[speakers[1]] = "customer"
-        else:
-            for sp in speakers:
-                roles[sp] = _role_from_speaker(sp) or "unknown"
+                sp = getattr(seg, "speaker", None)
+                if isinstance(sp, str) and sp in roles:
+                    seg.role_confidence = role_support[sp]
+                    seg.role_source = role_sources[sp]
 
         # --- Extended Fas 4.1 features (delegated to shared logic in agent_performance to avoid dupe) ---
         # Use the full compute_* when available (they handle dict/Segment, role_map etc.)
@@ -191,6 +230,8 @@ class RoleAnalyzer(Analyzer):
 
         out: dict[str, Any] = {
             "roles": roles,  # primary for role_map extraction
+            "role_support": role_support,
+            "role_sources": role_sources,
             "talk_ratios": {"agent": a_talk, "customer": c_talk, "talk_listen_ratio": talk_listen},
             "question_density": {"agent": qdens_a, "customer": qdens_c},
             "lexical_formality": form_score,

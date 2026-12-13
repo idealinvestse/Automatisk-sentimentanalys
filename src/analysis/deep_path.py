@@ -80,6 +80,13 @@ def inject_unavailable_markers(
     llm_used: bool = False,
 ) -> dict[str, Any]:
     """Ensure superseded fields are explicit unavailable when deep path did not produce them."""
+    # The local pass is provisional. Refresh the status after holistic analysis.
+    degradation = results.setdefault("degradation", {})
+    degradation.update(
+        mode="none" if deep_path_active and llm_used else "honest",
+        deep_path_active=deep_path_active,
+        llm_used=llm_used,
+    )
     if deep_path_active and llm_used:
         return results
     for name in DEEP_PATH_REQUIRED_FIELDS:
@@ -89,14 +96,6 @@ def inject_unavailable_markers(
         # If a heuristic somehow ran, replace with unavailable (null före bluff)
         elif not deep_path_active and not allow_keep_heuristic(existing):
             results[name] = unavailable_payload(name, reason="requires_deep_path")
-    results.setdefault(
-        "degradation",
-        {
-            "mode": "honest" if not (deep_path_active and llm_used) else "none",
-            "deep_path_active": deep_path_active,
-            "llm_used": llm_used,
-        },
-    )
     return results
 
 
