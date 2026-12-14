@@ -730,14 +730,38 @@ export interface SemanticSearchResponse {
   timestamp: string;
 }
 
+export interface CriticalObligationResult {
+  id: string;
+  description: string;
+  rule_version: string;
+  applicability: "applicable" | "not_applicable" | "unknown";
+  status: "passed" | "failed" | "not_applicable" | "not_evaluable";
+  blocks_pass: boolean;
+  reason?: string | null;
+  evidence: string[];
+  evidence_spans: Array<Record<string, unknown>>;
+}
+
 export interface QaAssessment {
+  scorecard_name?: string;
+  scorecard_version?: string;
   overall_qa_score?: number | null;
+  partial_qa_score?: number | null;
+  min_coverage_threshold?: number | null;
+  final_grade_available?: boolean;
   passed?: boolean | null;
   status?: "passed" | "failed" | "not_evaluable";
-  coverage?: number;
+  coverage?: number | null;
   not_evaluable_reason?: string | null;
   not_applicable_criteria?: string[];
   not_evaluable_criteria?: string[];
+  critical_obligations?: CriticalObligationResult[];
+  critical_status?: "passed" | "failed" | "not_applicable" | "not_evaluable";
+  approval_blocked?: boolean;
+  approval_block_reasons?: string[];
+  crm_documentation_verified?: boolean;
+  promises_kept_verified?: boolean;
+  actual_fcr_verified?: boolean;
   closure_status?: string;
   closure_reason?: string | null;
   closing_penalty?: boolean;

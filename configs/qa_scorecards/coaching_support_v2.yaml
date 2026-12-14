@@ -1,0 +1,121 @@
+# QA Scorecard v2 for Swedish support coaching (PR 08 — opt-in parallel to v1).
+# Loaded explicitly via scorecard_path="coaching_support_v2" or profile="coaching_support_v2".
+
+name: "Coaching_Support_QA_v2"
+version: "2.0"
+assessment_method_version: "qa_coaching_support_v2"
+description: "Kalibrerat coachningskort för support med en ansvarig dimension per beteende, täckningsspärr och kritiska skyldigheter."
+overall_pass_threshold: 75
+min_coverage_threshold: 0.80  # Föreslagen gräns att låsa före blindtest
+
+criteria:
+  - id: "opening"
+    description: "Telefonist hälsar tydligt och tar emot kunden i samtalsinledningen"
+    weight: 5
+    scoring_dimension: "opening"
+    evaluation_mode: "opening_v2"
+    detection_method: "rule-based"
+    keywords: ["hej", "god dag", "välkommen", "hallå", "tack för att du ringer"]
+
+  - id: "needs_discovery"
+    description: "Telefonist ställer relevanta följdfrågor utan onödig upprepad frågeloop (nödvändig ID-kontroll undantagen)"
+    weight: 15
+    scoring_dimension: "needs_discovery"
+    evaluation_mode: "control_needs_discovery_v2"
+    detection_method: "rule-based"
+    deduction_owner: ["repeated_question_loop"]
+
+  - id: "listening"
+    speaker_role: "agent"
+    description: "Telefonist lyssnar aktivt och återkopplar på kundens besked utan att straffa bekräftande överlapp"
+    weight: 10
+    scoring_dimension: "listening"
+    evaluation_mode: "control_listening_v2"
+    detection_method: "rule-based"
+
+  - id: "conversation_control"
+    description: "Telefonist styr struktur, invändningshantering och saklig progression utan dubbelt avdrag för frågeloop"
+    weight: 15
+    scoring_dimension: "conversation_control"
+    evaluation_mode: "control_steering_v2"
+    detection_method: "rule-based"
+    deduction_owner: ["structure", "objection_handling", "progression"]
+
+  - id: "empathy"
+    speaker_role: "agent"
+    description: "Telefonist möter verifierad kundfrustration med respekt och empati"
+    weight: 10
+    scoring_dimension: "empathy"
+    evaluation_mode: "empathy_v2"
+    detection_method: "hybrid"
+    prompt_hint: "Bedöm empatiskt bemötande endast när kunden visar frustration/känslor."
+    keywords: ["jag förstår", "beklagar", "frustrerande", "ledsen", "jag hör att"]
+
+  - id: "clarity"
+    speaker_role: "agent"
+    description: "Telefonist förklarar besked, villkor eller nästa steg begripligt för kunden"
+    weight: 10
+    scoring_dimension: "clarity"
+    evaluation_mode: "clarity_v2"
+    detection_method: "hybrid"
+    prompt_hint: "Bedöm om telefonistens besked är tydliga och fria från motsägelsefulla instruktioner."
+
+  - id: "resolution_work"
+    description: "Telefonist arbetar systematiskt mot lösning på samtliga öppna kundbehov (ej CRM-/FCR-bevis)"
+    weight: 15
+    scoring_dimension: "resolution_work"
+    evaluation_mode: "closure_resolution_work_v2"
+    detection_method: "hybrid"
+    prompt_hint: "Verifiera att samtliga kundbehov drivits framåt; verklig FCR kan inte verifieras från transkript."
+
+  - id: "ownership"
+    description: "Telefonist anger ansvarig, åtgärd, kontaktväg och tidsram där återkoppling krävs (inga ogrundade löften)"
+    weight: 10
+    scoring_dimension: "ownership"
+    evaluation_mode: "control_ownership_v2"
+    detection_method: "rule-based"
+
+  - id: "closing"
+    speaker_role: "agent"
+    description: "Telefonist stämmer av behov och kontrollerar förståelse före normalt avslut (ej tillämpligt vid överlämning)"
+    weight: 10
+    scoring_dimension: "closing"
+    evaluation_mode: "closure_closing_v2"
+    detection_method: "rule-based"
+
+critical_obligations:
+  - id: "recording_disclosure"
+    description: "Obligatorisk upplysning om samtalsinspelning enligt organisationens manus"
+    rule_version: "crit_v1"
+    applicability_mode: "script_required_opening"
+    requires_opening: true
+    blocks_pass: true
+    keywords: ["spelas in", "spelar in", "inspelning"]
+
+  - id: "id_verification_account_change"
+    description: "Obligatorisk ID-kontroll före konto- eller adressändring enligt organisationens manus"
+    rule_version: "crit_v1"
+    applicability_mode: "account_change_request"
+    requires_opening: true
+    blocks_pass: true
+    keywords:
+      - "personnummer"
+      - "kundnummer"
+      - "legitimera"
+      - "bankid"
+      - "säkerhetskontroll"
+      - "bekräfta din identitet"
+
+  - id: "no_prohibited_guarantee"
+    description: "Telefonist avger inga otillåtna eller ogrundade absoluta utbetalnings-/resultatlöften"
+    rule_version: "crit_v1"
+    applicability_mode: "always_when_agent_verified"
+    requires_opening: false
+    blocks_pass: true
+    prohibited_patterns:
+      - "garanterar att pengarna"
+      - "lovar 100%"
+      - "lovar hundra procent"
+      - "garanterar att ärendet är helt"
+      - "du får pengarna i morgon oavsett"
+      - "du får pengarna imorgon oavsett"

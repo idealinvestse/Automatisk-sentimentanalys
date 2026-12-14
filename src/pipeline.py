@@ -103,7 +103,16 @@ class CallAnalysisPipeline:
         self.provider = provider
         self.groq_eu_residency = groq_eu_residency
         self.async_analyzers = async_analyzers
-        self.qa_scorecard = qa_scorecard or "standard_support_v1"
+        resolved_sc = qa_scorecard
+        if not resolved_sc:
+            try:
+                from .profiles import PROFILE_SPECS
+
+                spec = PROFILE_SPECS.get((profile or "").strip().lower(), {}) or {}
+                resolved_sc = str(spec.get("qa_scorecard") or "standard_support_v1")
+            except Exception:
+                resolved_sc = "standard_support_v1"
+        self.qa_scorecard: str = resolved_sc
         self.customer_id = customer_id
         self.config_fingerprint = config_fingerprint
         self.transcript_hook = transcript_hook

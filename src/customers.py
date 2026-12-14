@@ -441,9 +441,12 @@ def clamp_execution_policy(
 
     if customer is None:
         profile = (requested_profile or "callcenter").strip().lower() or "callcenter"
+        default_sc = str(
+            (PROFILE_SPECS.get(profile) or {}).get("qa_scorecard") or DEFAULT_QA_SCORECARD
+        )
         return CustomerExecutionPolicy(
             analyzer_profile=profile,
-            qa_scorecard=DEFAULT_QA_SCORECARD,
+            qa_scorecard=default_sc,
             asr_provider=req_asr,  # type: ignore[arg-type]
             cloud_fallback_local=fallback,
             llm_enabled=llm_enabled,
@@ -465,7 +468,11 @@ def clamp_execution_policy(
 
     return CustomerExecutionPolicy(
         analyzer_profile=customer.analyzer_profile,
-        qa_scorecard=customer.qa_scorecard or DEFAULT_QA_SCORECARD,
+        qa_scorecard=customer.qa_scorecard
+        or str(
+            (PROFILE_SPECS.get(customer.analyzer_profile) or {}).get("qa_scorecard")
+            or DEFAULT_QA_SCORECARD
+        ),
         asr_provider=asr_provider,
         cloud_fallback_local=fallback and customer.asr.allow_cloud_fallback,
         llm_enabled=llm_enabled,

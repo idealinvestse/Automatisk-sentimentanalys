@@ -14,20 +14,53 @@ import type { RealCall } from "@/lib/real-data";
 
 export function QaResult({ qa }: { qa?: QaAssessment | null }) {
   if (!qa) return <p className="text-sm text-muted-foreground">Ingen bedömning ännu</p>;
+  const hasCriticalFailure = qa.critical_status === "failed";
   if (qa.status === "not_evaluable" || qa.overall_qa_score == null) {
-    const reason = qa.not_evaluable_reason === "no_agent_turns"
-      ? "Ingen agent kunde identifieras."
-      : qa.not_evaluable_reason === "qa_error"
-        ? "Analysen misslyckades."
-        : "Tillräckligt underlag saknas.";
-    return <p className="text-sm"><strong>Ej bedömbart</strong> · {reason}</p>;
+    const reason =
+      qa.not_evaluable_reason === "no_agent_turns"
+        ? "Ingen agent kunde identifieras."
+        : qa.not_evaluable_reason === "insufficient_coverage"
+          ? "För låg täckning för slutbetyg."
+          : qa.not_evaluable_reason === "missing_mandatory_critical_evidence"
+            ? "Obligatoriskt underlag saknas för kritisk skyldighet."
+            : qa.not_evaluable_reason === "qa_error"
+              ? "Analysen misslyckades."
+              : "Tillräckligt underlag saknas.";
+    return (
+      <div className="space-y-1">
+        <p className="text-sm">
+          <strong>{hasCriticalFailure ? "Underkänd (kritiskt fel)" : "Ej bedömbart"}</strong> ·{" "}
+          {reason}
+        </p>
+        {qa.partial_qa_score != null && (
+          <p className="text-xs text-muted-foreground tabular-nums">
+            Delresultat utan slutbetyg: {qa.partial_qa_score}/100
+          </p>
+        )}
+        {qa.coverage != null && (
+          <p className="text-xs text-muted-foreground">
+            Bedömd andel av kriteriernas vikt {Math.round(100 * qa.coverage)} %
+          </p>
+        )}
+        {qa.approval_blocked && (
+          <Badge variant="warning">Godkänt spärrat</Badge>
+        )}
+      </div>
+    );
   }
   return (
     <div className="space-y-1">
       <p className="text-lg font-semibold tabular-nums">QA-poäng {qa.overall_qa_score}/100</p>
-      {qa.passed != null && (
-        <Badge variant={qa.passed ? "success" : "warning"}>{qa.passed ? "Godkänd" : "Underkänd"}</Badge>
-      )}
+      <div className="flex flex-wrap items-center gap-1.5">
+        {qa.passed != null && (
+          <Badge variant={qa.passed ? "success" : "warning"}>
+            {qa.passed ? "Godkänd" : "Underkänd"}
+          </Badge>
+        )}
+        {qa.approval_blocked && (
+          <Badge variant="warning">Kritisk spärr</Badge>
+        )}
+      </div>
       {qa.coverage != null && (
         <p className="text-xs text-muted-foreground">
           Bedömd andel av kriteriernas vikt {Math.round(100 * qa.coverage)} %

@@ -12,8 +12,14 @@ import uuid
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
+from ..core.assessment_review import (
+    AssessmentRevision,
+    build_assessment_revision,
+    create_coach_review_event,
+    resolve_assessment_state,
+)
 from ..core.call_identity import (
     ASSIGNMENT_SOURCES,
     ASSIGNMENT_STATUSES,
@@ -317,6 +323,52 @@ class CallStore:
                 )
 
             revision = 1 if existing is None else int(existing.get("revision") or 1) + 1
+            existing_asm_revs = list((existing or {}).get("assessment_revisions") or [])
+            existing_reviews = list((existing or {}).get("coach_reviews") or [])
+
+            final_report = (
+                payload.get("report")
+                if payload.get("report") is not None
+                else (existing or {}).get("report") or {}
+            )
+            if payload.get("report") is not None and isinstance(final_report, dict):
+                results_dict = final_report.get("results") or {}
+                qa_dict = (
+                    results_dict.get("qa") or results_dict.get("compliance_qa")
+                    if isinstance(results_dict, dict)
+                    else None
+                )
+                if isinstance(qa_dict, dict) and (
+                    qa_dict.get("scorecard_name") or qa_dict.get("criteria_results")
+                ):
+                    raw_llm = results_dict.get("llm") if isinstance(results_dict, dict) else None
+                    raw_llm_meta = raw_llm.get("meta") if isinstance(raw_llm, dict) else None
+                    llm_meta: dict[str, Any] = (
+                        raw_llm_meta if isinstance(raw_llm_meta, dict) else {}
+                    )
+                    raw_rep_meta = final_report.get("meta")
+                    report_meta: dict[str, Any] = (
+                        raw_rep_meta if isinstance(raw_rep_meta, dict) else {}
+                    )
+                    model_id = (
+                        llm_meta.get("model")
+                        or (meta or {}).get("llm_model")
+                        or report_meta.get("llm_model")
+                    )
+                    prompt_ver = (
+                        llm_meta.get("prompt_version")
+                        or report_meta.get("prompt_version")
+                        or qa_dict.get("assessment_method_version")
+                    )
+                    asm_rev = build_assessment_revision(
+                        call_id=call_id,
+                        report_revision=revision,
+                        qa_result=qa_dict,
+                        model_id=str(model_id) if model_id else None,
+                        prompt_version=str(prompt_ver) if prompt_ver else None,
+                    )
+                    existing_asm_revs.append(asm_rev.model_dump(mode="json"))
+
             doc = {
                 "id": call_id,
                 "revision": revision,
@@ -341,11 +393,11 @@ class CallStore:
                 "transcript": payload.get("transcript")
                 if payload.get("transcript") is not None
                 else (existing or {}).get("transcript") or {},
-                "report": payload.get("report")
-                if payload.get("report") is not None
-                else (existing or {}).get("report") or {},
+                "report": final_report,
                 "meta": meta,
                 "provenance": provenance,
+                "assessment_revisions": existing_asm_revs,
+                "coach_reviews": existing_reviews,
             }
             self._atomic_write_unlocked(path, doc)
             return doc
@@ -463,6 +515,76 @@ class CallStore:
             self._atomic_write_unlocked(path, updated)
             affected = old_agents | collect_record_agent_ids(updated)
             return updated, affected
+
+    def record_coach_review(
+        self,
+        call_id: str,
+        *,
+        expected_revision: int,
+        assessment_id: str,
+        target_type: Literal["criterion", "critical_obligation", "overall"],
+        target_id: str,
+        action: Literal["accept", "modify", "reject"],
+        new_decision: str,
+        reason: str,
+        reviewer_id: str,
+        evidence_refs: Sequence[dict[str, Any]] | None = None,
+    ) -> dict[str, Any] | None:
+        """Append a coach review overlay anchored to the current immutable AssessmentRevision."""
+        path = self._path(call_id)
+        with self._lock:
+            existing = self._read_unlocked(path)
+            if existing is None:
+                return None
+
+            current_rev = int(existing.get("revision") or 1)
+            if expected_revision != current_rev:
+                raise RevisionConflictError(
+                    f"Revision conflict for call {call_id}: expected {expected_revision}, got {current_rev}"
+                )
+
+            revs = list(existing.get("assessment_revisions") or [])
+            if not revs:
+                raise ValueError(f"Call {call_id} has no immutable assessment revision to review")
+            latest_rev = AssessmentRevision.model_validate(revs[-1])
+            if latest_rev.assessment_id != assessment_id:
+                raise RevisionConflictError(
+                    f"Assessment conflict for call {call_id}: expected latest {latest_rev.assessment_id}, got {assessment_id}"
+                )
+
+            event = create_coach_review_event(
+                revision=latest_rev,
+                target_type=target_type,
+                target_id=target_id,
+                action=action,
+                new_decision=new_decision,
+                reason=reason,
+                reviewer_id=reviewer_id,
+                evidence_refs=evidence_refs,
+            )
+            reviews = [*list(existing.get("coach_reviews") or []), event.model_dump(mode="json")]
+            updated = {
+                **existing,
+                "revision": current_rev + 1,
+                "updated_at": _utc_now(),
+                "coach_reviews": reviews,
+            }
+            self._atomic_write_unlocked(path, updated)
+            return {
+                "record": updated,
+                "review": event.model_dump(mode="json"),
+                "assessment_state": resolve_assessment_state(revs, reviews),
+            }
+
+    def get_assessment_state(self, call_id: str) -> dict[str, Any] | None:
+        """Return resolved current revision, active overlays, and stale prior reviews."""
+        doc = self.get(call_id)
+        if doc is None:
+            return None
+        return resolve_assessment_state(
+            list(doc.get("assessment_revisions") or []),
+            list(doc.get("coach_reviews") or []),
+        )
 
     def get(self, call_id: str) -> dict[str, Any] | None:
         path = self._path(call_id)

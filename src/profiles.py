@@ -237,6 +237,7 @@ PROFILE_SPECS: dict[str, dict] = {
     },
     "coaching_support_v2": {
         "model": _get_callcenter_model(),
+        "qa_scorecard": "coaching_support_v2",
         "max_length": 384,
         "cleaning": {
             "normalize_whitespace": True,

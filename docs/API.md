@@ -399,6 +399,8 @@ Note: `analyzer_results.coaching_v2` (`CoachingV2Result`) separates server-verif
 
 Note: With the opt-in profile `coaching_support_v2` (or explicit `selected_analyzers`), `analyzer_results.conversation_control` (`ConversationControlResult`) and `analyzer_results.call_closure` (`CallClosureResult`) expose per-need IDs (`need_1`..`need_k`), ordered phase backtracking (`phase_timeline`), repeated-question review (`repeated_question_review`), counterchecked 7-dimension assessments, multi-need resolution state (`partially_resolved` vs `confirmed_resolved`), separate handover evaluation, and deterministically guardrailed holistic enrichment (`llm_enrichment`). Default `callcenter`/`support` profiles omit these keys.
 
+Note (PR 08): Opt-in `coaching_support_v2` also activates `configs/qa_scorecards/coaching_support_v2.yaml` (`POST /analyze_pipeline` & `POST /qa/score`), exposing 9 single-owner dimensions (`weighted total = 100`), `coverage` (returning `null` on zero applicable denominator), `partial_qa_score` when below `min_coverage_threshold` (`0.80`), separate `critical_obligations` / `critical_status` / `approval_blocked` blocking passes on missing evidence or violations, explicit `crm_documentation_verified = false` / `promises_kept_verified = false` / `actual_fcr_verified = false`, and immutable `AssessmentRevision` + separate `CoachReviewEvent` overlay storage in `CallStore`.
+
 ---
 
 ### Alerts
