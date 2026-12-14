@@ -34,7 +34,17 @@ def test_coaching_support_v2_scorecard_weights_and_opt_in_routing() -> None:
     )
 
     pipe_default = CallAnalysisPipeline(profile="support")
-    pipe_v2 = CallAnalysisPipeline(profile="coaching_support_v2")
+    # Fas 02: explicit v2 now requires an approved active rollout.
+    from src.coaching_rollout import CoachingV2RolloutConfig
+
+    pipe_v2 = CallAnalysisPipeline(
+        profile="coaching_support_v2",
+        coaching_v2_config=CoachingV2RolloutConfig(
+            mode="active",
+            approved_profiles=["coaching_support_v2"],
+            decision_record_ref="decision:test-scorecard-v2",
+        ),
+    )
     assert pipe_default.qa_scorecard == "standard_support_v1"
     assert pipe_v2.qa_scorecard == "coaching_support_v2"
 

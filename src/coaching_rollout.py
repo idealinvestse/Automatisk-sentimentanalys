@@ -142,14 +142,54 @@ def resolve_coaching_v2_decision(
         )
 
     if explicit_v2_profile:
+        # Fas 02 / A5: an explicit profile choice is NOT a publication
+        # exemption. It follows the same gate as the ordinary path: off ->
+        # off, shadow -> shadow observation, active -> approved + decision
+        # record required. (Previously explicit choice activated v2 even
+        # with mode="off".)
+        if config.mode == "active":
+            approved = {p.strip().lower() for p in config.approved_profiles if p.strip()}
+            ref = config.decision_record_ref.strip()
+            if "coaching_support_v2" in approved and bool(ref):
+                return CoachingV2RuntimeDecision(
+                    mode="active",
+                    profile=norm_profile,
+                    effective_profile="coaching_support_v2",
+                    effective_qa_scorecard="coaching_support_v2",
+                    v2_active=True,
+                    run_shadow=False,
+                    decision_reason="explicit_opt_in_approved",
+                    decision_record_ref=ref,
+                )
+            return CoachingV2RuntimeDecision(
+                mode="active",
+                profile=norm_profile,
+                effective_profile="callcenter",
+                effective_qa_scorecard="standard_support_v1",
+                v2_active=False,
+                run_shadow=False,
+                decision_reason="explicit_opt_in_unapproved",
+                decision_record_ref=ref,
+            )
+        if config.mode == "shadow":
+            return CoachingV2RuntimeDecision(
+                mode="shadow",
+                profile=norm_profile,
+                effective_profile=norm_profile,
+                effective_qa_scorecard=None,
+                v2_active=False,
+                run_shadow=True,
+                decision_reason="explicit_opt_in_shadow",
+                decision_record_ref=config.decision_record_ref.strip(),
+            )
         return CoachingV2RuntimeDecision(
-            mode=config.mode,
+            mode="off",
             profile=norm_profile,
-            effective_profile="coaching_support_v2",
-            effective_qa_scorecard="coaching_support_v2",
-            v2_active=True,
+            effective_profile="callcenter",
+            effective_qa_scorecard="standard_support_v1",
+            v2_active=False,
             run_shadow=False,
-            decision_reason="explicit_opt_in_profile",
+            decision_reason="explicit_opt_in_rollout_off",
             decision_record_ref=config.decision_record_ref.strip(),
         )
 

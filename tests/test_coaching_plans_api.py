@@ -178,6 +178,61 @@ def test_sqlite_store_atomicity_rollback_and_restart(tmp_path) -> None:
     reopened.close()
 
 
+def test_red_team_a6_a7_session_required_and_stale_precedence() -> None:
+    """A6/A7: no session -> waiting (no target); stale outranks target."""
+    from src.core.coaching_plans import compute_plan_progress
+
+    class _FakeStore:
+        def save(self, cid, data, **_kw):  # type: ignore[no-untyped-def]
+            return dict(data, id=cid)
+
+    calls = [
+        _seed_call(
+            _FakeStore(),
+            str(i),
+            owner=i > 0,
+            occurred_at="2026-03-05T10:00:00Z" if i == 0 else "2026-04-04T10:00:00Z",
+        )
+        for i in range(21)
+    ]
+    plan: dict = {
+        "agent_id": "agent_sara",
+        "baseline_start": "2026-03-01T00:00:00Z",
+        "baseline_end": "2026-04-01T00:00:00Z",
+        "follow_up_date": "2026-04-10T00:00:00Z",
+        "target_rate": 0.9,
+        "selection_rules": {"call_type": "support", "min_calls": 10},
+    }
+
+    no_session = compute_plan_progress(plan, calls, sessions=[])
+    assert no_session["status"] == "waiting_for_session"
+    assert no_session["has_session"] is False
+    assert no_session["after_rate"] is None
+    assert no_session["delta_pp"] is None
+    assert no_session["before_denominator"] == 1
+
+    stale = compute_plan_progress(
+        {**plan, "comparison_stale": True},
+        calls,
+        sessions=[{"held_at": "2026-04-02T09:00:00Z"}],
+    )
+    assert stale["status"] == "comparison_stale"
+    assert stale["after_rate"] is None
+    assert stale["delta_pp"] is None
+
+    valid = compute_plan_progress(
+        plan,
+        calls,
+        sessions=[
+            {"held_at": "2026-04-03T09:00:00Z"},
+            {"held_at": "2026-04-02T09:00:00Z"},
+        ],
+    )
+    assert valid["has_session"] is True
+    assert valid["after_start"] == "2026-04-02T09:00:00+00:00"
+    assert valid["status"] == "target_reached"
+
+
 def test_pr09_assessment_review_endpoints_and_conflicts(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("API_STATE_DIR", str(tmp_path))
     monkeypatch.setenv("SENTIMENT_API_KEY", "secret-key")

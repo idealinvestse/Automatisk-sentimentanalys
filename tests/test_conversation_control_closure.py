@@ -518,6 +518,12 @@ def test_holistic_llm_enrichment_quote_free_and_guardrails() -> None:
 
 
 def test_api_pipeline_opt_in_contract(monkeypatch) -> None:
+    # Fas 02: explicit v2 profile now follows the same rollout gate as the
+    # ordinary path, so the opt-in contract test runs with an approved
+    # active rollout (mode=active + approved profile + decision record).
+    monkeypatch.setenv("SENTIMENT_COACHING_V2_MODE", "active")
+    monkeypatch.setenv("SENTIMENT_COACHING_V2_APPROVED_PROFILES", "coaching_support_v2")
+    monkeypatch.setenv("SENTIMENT_COACHING_V2_DECISION_REF", "decision:test-opt-in")
     monkeypatch.delenv("SENTIMENT_API_KEY", raising=False)
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter-key")
     monkeypatch.setattr(

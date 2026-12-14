@@ -235,11 +235,22 @@ def compute_plan_progress(
     base_end = parse_aware_timestamp_utc(plan.get("baseline_end"))
     assert base_start is not None and base_end is not None
 
-    session_anchor: datetime = base_end
-    if sessions:
-        parsed_sess = parse_aware_timestamp_utc(sessions[0].get("held_at"))
-        if parsed_sess is not None:
-            session_anchor = parsed_sess
+    # Fas 03 / A6-A7: the after-window starts at the earliest *valid* held
+    # coaching session, never at baseline_end and never at sessions[0] order.
+    # A session counts only inside [baseline_end, follow_up_date].
+    follow_up_dt = parse_aware_timestamp_utc(plan.get("follow_up_date"))
+    valid_session_times: list[datetime] = []
+    for sess in sessions:
+        held_dt = parse_aware_timestamp_utc(sess.get("held_at") if isinstance(sess, dict) else None)
+        if held_dt is None:
+            continue
+        if held_dt < base_end:
+            continue
+        if follow_up_dt is not None and held_dt > follow_up_dt:
+            continue
+        valid_session_times.append(held_dt)
+    has_session = bool(valid_session_times)
+    session_anchor: datetime = min(valid_session_times) if valid_session_times else base_end
 
     exclusions: list[dict[str, str]] = []
     before_items: list[dict[str, Any]] = []
@@ -338,9 +349,15 @@ def compute_plan_progress(
         if base_start <= occ_dt < base_end:
             before_items.append(entry)
             included_revisions.append((cid, rev_num))
-        elif occ_dt >= session_anchor:
+        elif (
+            has_session
+            and occ_dt >= session_anchor
+            and (follow_up_dt is None or occ_dt <= follow_up_dt)
+        ):
             after_items.append(entry)
             included_revisions.append((cid, rev_num))
+        elif has_session and follow_up_dt is not None and occ_dt > follow_up_dt:
+            exclusions.append({"call_id": cid, "reason": "after_follow_up_window"})
         else:
             exclusions.append({"call_id": cid, "reason": "outside_plan_windows"})
 
@@ -349,27 +366,13 @@ def compute_plan_progress(
     after_den = len(after_items)
     after_num = sum(1 for it in after_items if it["passed"])
 
-    before_rate = round(before_num / before_den, 4) if before_den > 0 else None
-    after_rate = round(after_num / after_den, 4) if after_den > 0 else None
-    delta_pp = (
-        round((after_rate - before_rate) * 100.0, 1)
-        if before_rate is not None and after_rate is not None
-        else None
-    )
+    before_raw = (before_num / before_den) if before_den > 0 else None
+    after_raw = (after_num / after_den) if after_den > 0 else None
+    before_rate = round(before_raw, 4) if before_raw is not None else None
+    after_rate = round(after_raw, 4) if after_raw is not None else None
 
-    if after_den < rules.min_calls or before_den == 0:
-        status: Literal["too_early_to_assess", "in_progress", "target_reached"] = (
-            "too_early_to_assess"
-        )
-        status_label = "För tidigt att bedöma"
-    elif after_rate is not None and after_rate >= target_rate:
-        status = "target_reached"
-        status_label = "Mål uppnått"
-    else:
-        status = "in_progress"
-        status_label = "Pågående uppföljning"
-
-    # Staleness & traceable revision check against locked baseline_snapshot
+    # Staleness is evaluated BEFORE status (Fas 03 / A7): a stale comparison
+    # outranks target_reached and hides the after/delta change entirely.
     locked = plan.get("baseline_snapshot")
     stale_reasons: list[str] = list(plan.get("stale_reasons") or [])
     comparison_stale = bool(plan.get("comparison_stale"))
@@ -387,6 +390,46 @@ def compute_plan_progress(
             comparison_stale = True
             if "baseline_cohort_changed_after_lock" not in stale_reasons:
                 stale_reasons.append("baseline_cohort_changed_after_lock")
+
+    # Status precedence: stale > waiting_for_session > too_early > target/in_progress.
+    # Rates/delta are hidden (None) whenever the comparison is not assessable.
+    status: Literal[
+        "comparison_stale",
+        "waiting_for_session",
+        "too_early_to_assess",
+        "in_progress",
+        "target_reached",
+    ]
+    if comparison_stale:
+        status = "comparison_stale"
+        status_label = "Jämförelse inaktuell"
+        after_rate = None
+        delta_pp = None
+    elif not has_session:
+        status = "waiting_for_session"
+        status_label = "Väntar på coachningssession"
+        after_rate = None
+        delta_pp = None
+    elif after_den < rules.min_calls or before_den == 0:
+        status = "too_early_to_assess"
+        status_label = "För tidigt att bedöma"
+        delta_pp = (
+            round((after_raw - before_raw) * 100.0, 1)
+            if after_raw is not None and before_raw is not None
+            else None
+        )
+    elif after_raw is not None and after_raw >= target_rate:
+        status = "target_reached"
+        status_label = "Mål uppnått"
+        delta_pp = round((after_raw - before_raw) * 100.0, 1) if before_raw is not None else None
+    else:
+        status = "in_progress"
+        status_label = "Pågående uppföljning"
+        delta_pp = (
+            round((after_raw - before_raw) * 100.0, 1)
+            if before_raw is not None and after_raw is not None
+            else None
+        )
 
     base_calc_rev = int(plan.get("calculation_revision") or 1)
     effective_calc_rev = base_calc_rev + (1 if comparison_stale else 0)
@@ -444,6 +487,7 @@ def compute_plan_progress(
         "delta_pp": delta_pp,
         "status": status,
         "status_label": status_label,
+        "has_session": has_session,
         "baseline_locked": isinstance(locked, dict),
         "comparison_stale": comparison_stale,
         "stale_reasons": stale_reasons,

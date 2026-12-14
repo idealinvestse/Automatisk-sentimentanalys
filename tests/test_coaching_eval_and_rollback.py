@@ -207,6 +207,118 @@ def _valid_test_suite(
     return cases, base, cand, votes
 
 
+def test_red_team_a1_synthetic_dev_cases_never_accept() -> None:
+    """A1: perfect answers on synthetic unlocked dev cases must not accept."""
+    cases, base, cand, votes = _valid_test_suite(12)
+    dev_cases = [
+        c.model_copy(
+            update={
+                "split": "dev",
+                "source_type": "synthetic",
+                "annotation_status": "draft",
+                "locked": False,
+            }
+        )
+        for c in cases
+    ]
+    report = compare_coaching_runs(
+        dev_cases,
+        base,
+        cand,
+        blind_votes=votes,
+        require_locked_human_test=True,
+        require_blind_preferences=True,
+    )
+    assert report["accepted"] is False
+    assert "non_test_cases_in_locked_eval" in report["rejection_reasons"]
+    assert "no_test_cases" in report["rejection_reasons"]
+
+
+def test_red_team_a2_foreign_and_repeated_blind_votes_rejected() -> None:
+    """A2: votes for foreign calls / repeated coach votes invalidate blind evidence."""
+    cases, base, cand, _votes = _valid_test_suite(12)
+    foreign = _make_votes(["foreign1", "foreign2"] * 6, cand_win_count=12)
+    report = compare_coaching_runs(
+        cases,
+        base,
+        cand,
+        blind_votes=foreign,
+        require_locked_human_test=True,
+        require_blind_preferences=True,
+    )
+    assert report["accepted"] is False
+    assert "invalid_blind_votes" in report["rejection_reasons"]
+
+    repeated = _make_votes([c.call_id for c in cases], cand_win_count=10, ties=2)
+    repeated = repeated + repeated[:6]
+    report2 = compare_coaching_runs(
+        cases,
+        base,
+        cand,
+        blind_votes=repeated,
+        require_locked_human_test=True,
+        require_blind_preferences=True,
+    )
+    assert report2["accepted"] is False
+    assert "invalid_blind_votes" in report2["rejection_reasons"]
+
+
+def test_red_team_a4_duplicate_and_unknown_outputs_rejected() -> None:
+    """A4: duplicate (call_id, stage) outputs and unknown calls never accept."""
+    cases, base, cand, votes = _valid_test_suite(12)
+    dup_report = compare_coaching_runs(
+        cases,
+        base,
+        [base[0]] + cand,
+        blind_votes=votes,
+        require_locked_human_test=True,
+        require_blind_preferences=True,
+    )
+    assert dup_report["accepted"] is False
+    assert any(r.startswith("duplicate_output") for r in dup_report["rejection_reasons"])
+
+    foreign_out = cand[0].model_copy(update={"call_id": "foreign_call"})
+    unknown_report = compare_coaching_runs(
+        cases,
+        base,
+        cand + [foreign_out],
+        blind_votes=votes,
+        require_locked_human_test=True,
+        require_blind_preferences=True,
+    )
+    assert unknown_report["accepted"] is False
+    assert any(r.startswith("unknown_output_calls") for r in unknown_report["rejection_reasons"])
+
+
+def test_red_team_a5_explicit_profile_follows_rollout_gate() -> None:
+    """A5: explicit v2 profile with mode=off must not activate v2."""
+    off = resolve_coaching_v2_decision(
+        CoachingV2RolloutConfig(mode="off"),
+        profile="coaching_support_v2",
+        explicit_v2_profile=True,
+    )
+    assert off.v2_active is False
+    assert off.decision_reason == "explicit_opt_in_rollout_off"
+
+    active_unapproved = resolve_coaching_v2_decision(
+        CoachingV2RolloutConfig(mode="active"),
+        profile="coaching_support_v2",
+        explicit_v2_profile=True,
+    )
+    assert active_unapproved.v2_active is False
+
+    active_approved = resolve_coaching_v2_decision(
+        CoachingV2RolloutConfig(
+            mode="active",
+            approved_profiles=["coaching_support_v2"],
+            decision_record_ref="decision:test-a5",
+        ),
+        profile="coaching_support_v2",
+        explicit_v2_profile=True,
+    )
+    assert active_approved.v2_active is True
+
+
 def test_pr10_dual_coach_calibration_and_separation() -> None:
     with pytest.raises(ValidationError):
         CoachRating(

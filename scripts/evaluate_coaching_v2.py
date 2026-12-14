@@ -67,6 +67,11 @@ def main() -> int:
         action="store_true",
         help="Exit 0 when insufficient evidence / scaffold data without corpus",
     )
+    parser.add_argument(
+        "--require-blind-preferences",
+        action="store_true",
+        help="Require statistically supported blind A/B preferences for acceptance",
+    )
     parser.add_argument("--min-paired-calls", type=int, default=10)
     parser.add_argument("--min-opportunities", type=int, default=20)
     parser.add_argument("--budget-usd", type=float, default=None)
@@ -106,6 +111,10 @@ def main() -> int:
         min_opportunities=args.min_opportunities,
         baseline_budget_usd=args.budget_usd,
         require_locked_human_test=bool(args.require_locked_test),
+        # Fas 01 / A3: a locked-test gate run is an activation decision, so
+        # blind preference evidence is mandatory unless explicitly waived by
+        # not passing --require-locked-test (diagnostic mode stays lenient).
+        require_blind_preferences=bool(args.require_blind_preferences or args.require_locked_test),
     )
 
     if args.output:

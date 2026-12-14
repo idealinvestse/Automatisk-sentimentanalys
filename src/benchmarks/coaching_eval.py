@@ -814,10 +814,45 @@ def compare_coaching_runs(
     n_bootstrap: int = 2000,
     seed: int = 42,
 ) -> dict[str, Any]:
-    """Compare baseline vs candidate on frozen transcript (+ separate audio stage) & gate."""
-    base_map = {o.call_id: o for o in baseline_outputs if o.stage == "frozen_transcript"}
-    cand_map = {o.call_id: o for o in candidate_outputs if o.stage == "frozen_transcript"}
-    paired_cases = [c for c in cases if c.call_id in base_map and c.call_id in cand_map]
+    """Compare baseline vs candidate on frozen transcript (+ separate audio stage) & gate.
+
+    Fas 01 (red-team plan): the activation set is validated *before* indexing.
+    Duplicate (call_id, stage) outputs, outputs for unknown calls, foreign or
+    repeated blind votes, and — for locked evaluation — any case outside the
+    test split are hard evidence violations, never silently absorbed.
+    """
+    structure_reasons: list[str] = []
+
+    def _index_outputs(
+        outputs: Sequence[CoachingCaseRunOutput], stage: str, label: str
+    ) -> dict[str, CoachingCaseRunOutput]:
+        out: dict[str, CoachingCaseRunOutput] = {}
+        for o in outputs:
+            if o.stage != stage:
+                continue
+            if o.call_id in out:
+                structure_reasons.append(f"duplicate_output:{label}:{o.call_id}")
+                continue
+            out[o.call_id] = o
+        return out
+
+    known_ids = {c.call_id for c in cases}
+    base_map = _index_outputs(baseline_outputs, "frozen_transcript", "baseline")
+    cand_map = _index_outputs(candidate_outputs, "frozen_transcript", "candidate")
+    for label, mapping in (("baseline", base_map), ("candidate", cand_map)):
+        unknown = sorted(set(mapping) - known_ids)
+        if unknown:
+            structure_reasons.append(f"unknown_output_calls:{label}:{','.join(unknown[:3])}")
+
+    eval_cases = list(cases)
+    if require_locked_human_test:
+        non_test = [c.call_id for c in cases if c.split != "test"]
+        if non_test:
+            structure_reasons.append("non_test_cases_in_locked_eval")
+        eval_cases = [c for c in cases if c.split == "test"]
+        if not eval_cases:
+            structure_reasons.append("no_test_cases")
+    paired_cases = [c for c in eval_cases if c.call_id in base_map and c.call_id in cand_map]
 
     base_summary = evaluate_coaching_run(
         paired_cases,
@@ -835,7 +870,8 @@ def compare_coaching_runs(
     safety_failures: list[str] = []
     quality_reasons: list[str] = []
 
-    if len(paired_cases) != len(cases):
+    quality_reasons.extend(dict.fromkeys(structure_reasons))
+    if len(paired_cases) != len(eval_cases):
         quality_reasons.append("unpaired_calls")
 
     for c in paired_cases:
@@ -877,9 +913,12 @@ def compare_coaching_runs(
     # Stage 2 separate audio end-to-end evaluation
     audio_comparison: dict[str, Any] | None = None
     if audio_baseline_outputs is not None and audio_candidate_outputs is not None:
-        ab_map = {o.call_id: o for o in audio_baseline_outputs if o.stage == "audio_end_to_end"}
-        ac_map = {o.call_id: o for o in audio_candidate_outputs if o.stage == "audio_end_to_end"}
-        audio_cases = [c for c in cases if c.call_id in ab_map and c.call_id in ac_map]
+        ab_map = _index_outputs(audio_baseline_outputs, "audio_end_to_end", "audio_baseline")
+        ac_map = _index_outputs(audio_candidate_outputs, "audio_end_to_end", "audio_candidate")
+        quality_reasons.extend(dict.fromkeys(structure_reasons))
+        audio_cases = [c for c in eval_cases if c.call_id in ab_map and c.call_id in ac_map]
+        if len(audio_cases) != len(eval_cases):
+            quality_reasons.append("unpaired_audio_calls")
         ab_sum = evaluate_coaching_run(
             audio_cases, ab_map, run_id="baseline_audio", stage="audio_end_to_end"
         )
@@ -946,11 +985,30 @@ def compare_coaching_runs(
             degraded_subgroups.append(sk)
 
     calibration = compute_coach_agreement(coach_ratings, adjudications) if coach_ratings else None
+    # Fas 01 / A2: blind votes must belong to the evaluated test calls, and a
+    # coach may vote only once per call. Foreign/repeated votes invalidate
+    # the blind evidence instead of being silently counted.
+    paired_ids = {c.call_id for c in paired_cases}
+    trustable_votes: list[BlindRecommendationVote] = []
+    seen_coach_call: set[tuple[str, str]] = set()
+    blind_invalid = False
+    for vote in blind_votes:
+        if vote.call_id not in paired_ids:
+            blind_invalid = True
+            continue
+        key = (vote.coach_id, vote.call_id)
+        if key in seen_coach_call:
+            blind_invalid = True
+            continue
+        seen_coach_call.add(key)
+        trustable_votes.append(vote)
+    if blind_invalid:
+        quality_reasons.append("invalid_blind_votes")
     blind_prefs = (
         evaluate_blind_preferences(
-            blind_votes, n_bootstrap=n_bootstrap, seed=seed, min_pairs=min_paired_calls
+            trustable_votes, n_bootstrap=n_bootstrap, seed=seed, min_pairs=min_paired_calls
         )
-        if blind_votes
+        if trustable_votes
         else None
     )
 
