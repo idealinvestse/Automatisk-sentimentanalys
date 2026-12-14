@@ -12,7 +12,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from .turns import speaker_role
+from .turns import signed_sentiment, speaker_role
 
 
 def _finite_float(val: Any) -> float | None:
@@ -61,7 +61,7 @@ class WordTurn:
     speaker_reason: str | None = None
     overlap: bool = False
     overlap_speakers: list[str] = field(default_factory=list)
-    timing_source: Literal["word_timestamps", "segment_fallback"] = "word_timestamps"
+    timing_source: Literal["word_timestamps", "segment_fallback", "missing"] = "word_timestamps"
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -286,13 +286,24 @@ def build_word_turns(
         else:
             mean_conf = 1.0
 
+        t_start = min(starts) if (starts and ends) else None
+        t_end = max(ends) if (starts and ends) else None
+        if t_start is not None and t_end is not None and t_end >= t_start:
+            timing_source: Literal["word_timestamps", "segment_fallback", "missing"] = (
+                "word_timestamps"
+            )
+        else:
+            t_start = None
+            t_end = None
+            timing_source = "missing"
+
         turns.append(
             WordTurn(
-                turn_id=f"turn_{len(turns):04d}",
+                turn_id=f"t{len(turns) + 1}",
                 speaker=sp,
                 role=role,
-                start=min(starts) if starts else None,
-                end=max(ends) if ends else None,
+                start=t_start,
+                end=t_end,
                 text=" ".join(x["token"] for x in open_words),
                 word_count=len(open_words),
                 word_start_index=open_words[0]["global_idx"],
@@ -311,7 +322,7 @@ def build_word_turns(
                 speaker_reason=first["reason"],
                 overlap=bool(first["overlap"]),
                 overlap_speakers=list(first["overlap_speakers"]),
-                timing_source="word_timestamps",
+                timing_source=timing_source,
             )
         )
         open_words = []
@@ -405,13 +416,35 @@ def build_word_turns(
                 conf = seg_conf if seg_conf is not None else 1.0
             if seg_overlap:
                 overlap_word_count += n_tokens
-            s_start = _finite_float(_attr_or_key(seg, "start"))
-            s_end = _finite_float(_attr_or_key(seg, "end"))
-            if s_start is None or s_end is None:
+            props = _attr_or_key(seg, "properties") or {}
+            timing_explicitly_missing = (
+                isinstance(props, dict) and props.get("timing_known") is False
+            )
+            if isinstance(seg, dict) and (
+                "start" not in seg
+                or "end" not in seg
+                or seg.get("start") is None
+                or seg.get("end") is None
+            ):
+                timing_explicitly_missing = True
+            if timing_explicitly_missing:
+                s_start = None
+                s_end = None
+            else:
+                s_start = _finite_float(_attr_or_key(seg, "start"))
+                s_end = _finite_float(_attr_or_key(seg, "end"))
+            if s_start is None or s_end is None or s_end < s_start:
+                s_start = None
+                s_end = None
+                seg_timing_source: Literal["word_timestamps", "segment_fallback", "missing"] = (
+                    "missing"
+                )
                 missing_timestamp_word_count += n_tokens
+            else:
+                seg_timing_source = "segment_fallback"
             turns.append(
                 WordTurn(
-                    turn_id=f"turn_{len(turns):04d}",
+                    turn_id=f"t{len(turns) + 1}",
                     speaker=seg_speaker,
                     role=speaker_role(seg_speaker, role_map),
                     start=s_start,
@@ -427,7 +460,7 @@ def build_word_turns(
                     speaker_reason=seg_reason,
                     overlap=seg_overlap,
                     overlap_speakers=sorted(set(seg_overlap_speakers)) if seg_overlap else [],
-                    timing_source="segment_fallback",
+                    timing_source=seg_timing_source,
                 )
             )
 
@@ -452,8 +485,166 @@ def build_word_turns(
     }
 
 
+_UNVERIFIED_SPEAKER_SOURCES = frozenset({"vad_unassigned", "abstain"})
+_UNVERIFIED_SPEAKER_REASONS = frozenset(
+    {
+        "simultaneous_overlap",
+        "equal_overlap",
+        "missing_word_timestamp",
+        "no_diarization_overlap",
+        "no_acoustic_diarization",
+    }
+)
+
+
+def merge_intervals(intervals: Sequence[tuple[float, float]]) -> list[tuple[float, float]]:
+    """Sort and merge overlapping intervals so same-role talk time is never double-counted."""
+    valid = sorted(
+        (float(s), float(e))
+        for s, e in intervals
+        if math.isfinite(s) and math.isfinite(e) and e > s
+    )
+    if not valid:
+        return []
+    merged: list[tuple[float, float]] = [valid[0]]
+    for start, end in valid[1:]:
+        prev_start, prev_end = merged[-1]
+        if start <= prev_end + 1e-9:
+            merged[-1] = (prev_start, max(prev_end, end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def intervals_duration(intervals: Sequence[tuple[float, float]]) -> float:
+    """Return total duration of the union of intervals."""
+    return sum(end - start for start, end in merge_intervals(intervals))
+
+
+def intersect_intervals(
+    a: Sequence[tuple[float, float]],
+    b: Sequence[tuple[float, float]],
+) -> list[tuple[float, float]]:
+    """Return merged intersection intervals between two interval collections."""
+    ma = merge_intervals(a)
+    mb = merge_intervals(b)
+    if not ma or not mb:
+        return []
+    out: list[tuple[float, float]] = []
+    i = 0
+    j = 0
+    while i < len(ma) and j < len(mb):
+        lo = max(ma[i][0], mb[j][0])
+        hi = min(ma[i][1], mb[j][1])
+        if hi > lo + 1e-9:
+            out.append((lo, hi))
+        if ma[i][1] < mb[j][1]:
+            i += 1
+        else:
+            j += 1
+    return merge_intervals(out)
+
+
+def build_verified_turn_view(
+    segments: Sequence[Any],
+    role_map: dict[str, str] | None = None,
+    sentiment_results: Sequence[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Build a shared, verified turn view from redacted words for QA, metrics, and shadow mode."""
+    wt = build_word_turns(segments, role_map=role_map)
+    raw_turns = list(wt.get("turns") or [])
+
+    roles_by_seg: dict[int, set[str]] = {}
+    overlap_segs: set[int] = set()
+    annotated_turns: list[dict[str, Any]] = []
+
+    for raw in raw_turns:
+        turn = dict(raw)
+        raw_role = str(turn.get("role") or "unknown")
+        speaker_name = str(turn.get("speaker") or "").strip().upper()
+        is_unverified = (
+            raw_role not in {"agent", "customer"}
+            or bool(turn.get("overlap"))
+            or turn.get("speaker_confidence") == 0
+            or turn.get("speaker_source") in _UNVERIFIED_SPEAKER_SOURCES
+            or (
+                turn.get("speaker_reason") in _UNVERIFIED_SPEAKER_REASONS
+                and speaker_name == "UNKNOWN"
+            )
+        )
+        turn["verified_individual"] = not is_unverified
+        turn["effective_role"] = raw_role if not is_unverified else "unknown"
+        annotated_turns.append(turn)
+
+        for seg_idx in turn.get("segment_indices") or []:
+            roles_by_seg.setdefault(int(seg_idx), set()).add(raw_role)
+            if turn.get("overlap"):
+                overlap_segs.add(int(seg_idx))
+
+    mixed_segments: set[int] = set(overlap_segs)
+    for seg_idx, role_set in roles_by_seg.items():
+        if len(role_set & {"agent", "customer"}) > 1:
+            mixed_segments.add(seg_idx)
+
+    sentiment_provided = bool(
+        sentiment_results is not None and len(sentiment_results) == len(segments or ())
+    )
+    sentiment_failed = (
+        any(
+            isinstance(row, dict) and (row.get("fallback") or row.get("error"))
+            for row in (sentiment_results or ())
+        )
+        if sentiment_provided
+        else False
+    )
+    sentiment_valid_count = 0
+
+    for turn in annotated_turns:
+        seg_indices = [int(idx) for idx in (turn.get("segment_indices") or [])]
+        if not turn["verified_individual"]:
+            turn["sentiment"] = None
+            turn["sentiment_status"] = "excluded_unverified_speaker"
+            continue
+        if any(idx in mixed_segments for idx in seg_indices):
+            turn["sentiment"] = None
+            turn["sentiment_status"] = "excluded_mixed_segment"
+            continue
+        if not sentiment_provided or sentiment_results is None:
+            turn["sentiment"] = None
+            turn["sentiment_status"] = "not_provided"
+            continue
+
+        valid_scores: list[float] = []
+        for idx in seg_indices:
+            if 0 <= idx < len(sentiment_results):
+                sc = signed_sentiment(sentiment_results[idx])
+                if sc is not None:
+                    valid_scores.append(sc)
+        if valid_scores:
+            turn["sentiment"] = round(sum(valid_scores) / len(valid_scores), 4)
+            turn["sentiment_status"] = "measured"
+            sentiment_valid_count += 1
+        else:
+            turn["sentiment"] = None
+            turn["sentiment_status"] = "sentiment_unavailable"
+
+    return {
+        "schema": "verified_turns_v1",
+        "word_turns": wt,
+        "turns": annotated_turns,
+        "mixed_segment_indices": sorted(mixed_segments),
+        "sentiment_provided": sentiment_provided,
+        "sentiment_failed": sentiment_failed,
+        "sentiment_valid_count": sentiment_valid_count,
+    }
+
+
 __all__ = [
     "WordTurn",
     "assign_speakers_to_word_dicts",
+    "build_verified_turn_view",
     "build_word_turns",
+    "intervals_duration",
+    "intersect_intervals",
+    "merge_intervals",
 ]

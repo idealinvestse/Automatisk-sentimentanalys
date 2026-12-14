@@ -169,12 +169,24 @@ def _local_empathy_score(local_signals: dict[str, Any] | None) -> float | None:
     if not local_signals:
         return None
     assess = local_signals.get("agent_assessment") or {}
-    if isinstance(assess, dict) and assess.get("empathy_score") is not None:
+    if (
+        isinstance(assess, dict)
+        and assess.get("empathy_score") is not None
+        and assess.get("status") not in {"not_applicable", "not_evaluable"}
+    ):
         return float(assess["empathy_score"])
     ap = local_signals.get("agent_performance") or {}
     if isinstance(ap, dict):
         agent = ap.get("agent") or {}
         if isinstance(agent, dict) and agent.get("empathy_score") is not None:
+            if agent.get("status") == "not_evaluable":
+                return None
+            emp_v2 = (agent.get("metrics_v2") or {}).get("empathy")
+            if isinstance(emp_v2, dict) and emp_v2.get("status") in {
+                "not_applicable",
+                "not_evaluable",
+            }:
+                return None
             return float(agent["empathy_score"])
     return None
 
@@ -239,27 +251,20 @@ def _qa_turns(
     segments: Sequence[dict[str, Any] | Segment],
     role_map: dict[str, str] | None,
 ) -> list[tuple[str, str, int]]:
-    """Verified speaker turns for QA (AUD-01).
+    """Verified speaker turns for QA (AUD-01 + AUD-16/19).
 
-    Uses the ``word_turns_v1`` view so a long ASR segment shared by agent
-    and customer is split by each word's speaker. The segment's dominant
-    speaker must never credit the other speaker's words to the agent.
-    Returns ``(role, text, segment_index)`` in conversation order. Turns
-    with zero speaker support are ``unknown``.
+    Uses the shared ``build_verified_turn_view`` helper so contested/overlap
+    or zero-confidence words never credit an individual agent.
     """
     try:
-        from .core.word_turns import build_word_turns
+        from .core.word_turns import build_verified_turn_view
 
-        view = build_word_turns(list(segments), role_map=role_map)
+        view = build_verified_turn_view(list(segments), role_map=role_map)
         turns: list[tuple[str, str, int]] = []
         for turn in view.get("turns") or []:
             if not isinstance(turn, dict):
                 continue
-            role = str(turn.get("role") or "unknown")
-            if turn.get("speaker_confidence") == 0:
-                role = "unknown"
-            if turn.get("speaker_source") in {"vad_unassigned", "abstain"}:
-                role = "unknown"
+            role = str(turn.get("effective_role") or "unknown")
             seg_indices = turn.get("segment_indices") or [0]
             turns.append((role, str(turn.get("text") or ""), int(seg_indices[0])))
         if turns:

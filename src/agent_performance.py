@@ -39,16 +39,26 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 from collections import OrderedDict
+from collections.abc import Sequence
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
 from .core.models import Segment
-from .core.turns import signed_sentiment, speaker_role
+from .core.word_turns import (
+    build_verified_turn_view,
+    intersect_intervals,
+    intervals_duration,
+    merge_intervals,
+)
 from .llm.schemas import (
     AgentMetrics,
     CallAgentPerformance,
     CustomerMetrics,
+    MeasuredMetric,
+    MetricEvidenceRef,
+    MetricStatus,
 )
 
 logger = logging.getLogger(__name__)
@@ -157,13 +167,83 @@ CASUAL_MARKERS = {
 }
 
 
+_METRIC_METHOD_VERSION = "metrics_v2"
+_AGENT_AGG_METHOD_VERSION = "agent_agg_v2"
+
+_CONFIRMING_BACKCHANNEL_RE = re.compile(
+    r"^\s*(?:mm+|mhm|aha|jaha|ja|okej|ok|precis|just\s+det|absolut|förstår|jag\s+förstår|jag\s+hör)[.!,\s]*$",
+    re.IGNORECASE,
+)
+_NEGATION_RE = re.compile(r"\b(?:inte|ej|aldrig)\b", re.IGNORECASE)
+_CUT_IN_CUE_RE = re.compile(
+    r"\b(?:vänta|men|nej\s+vänta|alltså|ursäkta\s+men|hördudu|stopp)\b", re.IGNORECASE
+)
+_INTERRUPTION_PROTEST_RE = re.compile(
+    r"\b(?:låt\s+mig|avbryt\w*|tala\s+klart|prata\s+klart|som\s+jag\s+sa|fick\s+inte\s+tala)\b",
+    re.IGNORECASE,
+)
+_WH_QUESTION_START_RE = re.compile(
+    r"^(?:(?:okej|men|så|då|och|ja|hej|ursäkta|förlåt)[,\s]+)*"
+    r"(?:vad|hur|varför|när|var|vem|vilken|vilket|vilka|huruvida)\b",
+    re.IGNORECASE,
+)
+_YES_NO_INVERSION_START_RE = re.compile(
+    r"^(?:(?:okej|men|så|då|och|ja|hej|ursäkta|förlåt)[,\s]+)*"
+    r"(?:kan|skulle|vill|har|får|är|finns|behöver|vet|ska|blir|gör|hinner|stämmer)\s+"
+    r"(?:du|ni|jag|vi|man|det|ni)\b",
+    re.IGNORECASE,
+)
+_CONJUNCTION_QUESTION_SPLIT_RE = re.compile(
+    r"\s+\b(?:och|samt|eller)\b\s+(?="
+    r"(?:vad|hur|varför|när|var|vem|vilken|vilket|vilka|huruvida)\b|"
+    r"(?:kan|skulle|vill|har|får|är|finns|behöver|vet|ska|blir|gör|hinner|stämmer)\s+"
+    r"(?:du|ni|jag|vi|man|det|ni)\b"
+    r")",
+    re.IGNORECASE,
+)
+_FRUSTRATION_RE = re.compile(
+    r"\b(?:arg|frustrer\w*|inte\s+bra|fel|funkar\s+inte|fungerar\s+inte|vänta|skandal|missnöjd)\b",
+    re.IGNORECASE,
+)
+
+
+def _turn_evidence_ref(turn: dict[str, Any]) -> MetricEvidenceRef:
+    raw_role = str(turn.get("effective_role") or turn.get("role") or "unknown")
+    role: Literal["agent", "customer", "unknown"] = (
+        raw_role if raw_role in {"agent", "customer"} else "unknown"  # type: ignore[assignment]
+    )
+    raw_tsrc = str(turn.get("timing_source") or "missing")
+    t_src: Literal["word_timestamps", "segment_fallback", "missing"] = (
+        raw_tsrc if raw_tsrc in {"word_timestamps", "segment_fallback", "missing"} else "missing"  # type: ignore[assignment]
+    )
+    return MetricEvidenceRef(
+        turn_id=str(turn.get("turn_id") or "t0"),
+        role=role,
+        segment_indices=[int(i) for i in (turn.get("segment_indices") or [])],
+        word_refs=[dict(r) for r in (turn.get("word_refs") or [])],
+        start=turn.get("start"),
+        end=turn.get("end"),
+        timing_source=t_src,
+        speaker_source=turn.get("speaker_source"),
+        overlap=bool(turn.get("overlap")),
+    )
+
+
 def _segment_duration(seg: dict[str, Any] | Segment) -> float:
-    """Return duration in seconds for a segment (ASR segments are best-effort)."""
+    """Return duration in seconds for a segment (0.0 when timing missing/invalid)."""
     if isinstance(seg, dict):
+        if "start" not in seg or "end" not in seg:
+            return 0.0
+        props = seg.get("properties")
+        if isinstance(props, dict) and props.get("timing_known") is False:
+            return 0.0
         try:
             return max(0.0, float(seg.get("end", 0.0)) - float(seg.get("start", 0.0)))
         except (TypeError, ValueError):
             return 0.0
+    props = getattr(seg, "properties", None)
+    if isinstance(props, dict) and props.get("timing_known") is False:
+        return 0.0
     try:
         return max(0.0, float(getattr(seg, "end", 0.0)) - float(getattr(seg, "start", 0.0)))
     except (TypeError, ValueError):
@@ -176,21 +256,81 @@ def _get_text(seg: dict[str, Any] | Segment) -> str:
     return str(getattr(seg, "text", "") or "").strip()
 
 
-def _get_speaker(seg: dict[str, Any] | Segment) -> str:
+def _seg_cache_entry(seg: dict[str, Any] | Segment) -> dict[str, Any]:
     if isinstance(seg, dict):
-        return str(seg.get("speaker") or seg.get("speaker_label") or "UNKNOWN")
-    return str(getattr(seg, "speaker", None) or "UNKNOWN")
+        props = seg.get("properties")
+        timing_known = props.get("timing_known") if isinstance(props, dict) else None
+        words = [
+            (w.get("word"), w.get("speaker"), w.get("start"), w.get("end"), w.get("overlap"))
+            for w in (seg.get("words") or [])
+            if isinstance(w, dict)
+        ]
+        return {
+            "speaker": str(seg.get("speaker") or seg.get("speaker_label") or "UNKNOWN"),
+            "text": _get_text(seg),
+            "start": seg.get("start") if "start" in seg else None,
+            "end": seg.get("end") if "end" in seg else None,
+            "timing_known": timing_known,
+            "words": words,
+        }
+    props = getattr(seg, "properties", None)
+    timing_known = props.get("timing_known") if isinstance(props, dict) else None
+    words = [
+        (w.word, w.speaker, w.start, w.end, w.overlap) for w in (getattr(seg, "words", None) or [])
+    ]
+    return {
+        "speaker": str(getattr(seg, "speaker", None) or "UNKNOWN"),
+        "text": _get_text(seg),
+        "start": getattr(seg, "start", None),
+        "end": getattr(seg, "end", None),
+        "timing_known": timing_known,
+        "words": words,
+    }
 
 
 def _hash_for_cache(
-    segments: list[dict[str, Any] | Segment],
+    segments: Sequence[dict[str, Any] | Segment],
     role_map: dict[str, str] | None,
     sentiment_sig: str | None,
 ) -> str:
-    """Hash every metric input, including late turns and speaking durations."""
-    turns = [(_get_speaker(s), _get_text(s), _segment_duration(s)) for s in segments]
-    raw = json.dumps((turns, role_map or {}, sentiment_sig), sort_keys=True, ensure_ascii=False)
+    """Hash every metric input, including word speakers, timing availability, and sentiment."""
+    turns = [_seg_cache_entry(s) for s in (segments or [])]
+    raw = json.dumps(
+        (turns, role_map or {}, sentiment_sig, _METRIC_METHOD_VERSION),
+        sort_keys=True,
+        ensure_ascii=False,
+    )
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def count_questions_in_text(text: str) -> int:
+    """Count distinct question acts, merging '?' and wh-words in the same clause."""
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return 0
+
+    total = 0
+    # Keep terminal punctuation markers on sentence/clause chunks.
+    chunks = re.findall(r"[^.!?\n]+(?:[!?]+|\.)?", cleaned)
+    for raw_chunk in chunks:
+        chunk = raw_chunk.strip()
+        if not chunk:
+            continue
+        if chunk.endswith("?"):
+            total += 1
+            continue
+        if chunk.endswith(".") or chunk.endswith("!"):
+            continue
+        # Unpunctuated ASR clause: split coordinated interrogative sub-clauses only.
+        for sub in _CONJUNCTION_QUESTION_SPLIT_RE.split(chunk):
+            sub_clean = sub.strip()
+            if not sub_clean:
+                continue
+            if _WH_QUESTION_START_RE.match(sub_clean) or _YES_NO_INVERSION_START_RE.match(
+                sub_clean
+            ):
+                total += 1
+    return total
 
 
 # -----------------------------------------------------------------------------
@@ -199,173 +339,449 @@ def _hash_for_cache(
 
 
 def compute_talk_ratios(
-    segments: list[dict[str, Any] | Segment],
+    segments: Sequence[dict[str, Any] | Segment],
     role_map: dict[str, str] | None = None,
-) -> dict[str, float]:
-    """Return agent_talk_ratio, customer_talk_ratio, talk_listen_ratio."""
-    total_agent = 0.0
-    total_cust = 0.0
-    for seg in segments or []:
-        dur = _segment_duration(seg)
-        role = speaker_role(_get_speaker(seg), role_map)
-        if role == "agent":
-            total_agent += dur
-        elif role == "customer":
-            total_cust += dur
-    total = total_agent + total_cust
-    if total <= 0:
-        return {"agent_talk_ratio": 0.5, "customer_talk_ratio": 0.5, "talk_listen_ratio": 1.0}
-    a_ratio = total_agent / total
-    c_ratio = total_cust / total
-    listen_r = (total_agent / total_cust) if total_cust > 0 else 3.0  # cap domination
+    *,
+    view: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Compute interval-union talk ratios without double-counting or fabricated defaults."""
+    turn_view = view or build_verified_turn_view(segments or [], role_map=role_map)
+    turns = list(turn_view.get("turns") or [])
+
+    agent_turns = [t for t in turns if t.get("effective_role") == "agent"]
+    cust_turns = [t for t in turns if t.get("effective_role") == "customer"]
+
+    agent_intervals: list[tuple[float, float]] = []
+    cust_intervals: list[tuple[float, float]] = []
+    unknown_intervals: list[tuple[float, float]] = []
+    timed_turn_count = 0
+
+    for t in turns:
+        t_start = t.get("start")
+        t_end = t.get("end")
+        if (
+            t.get("timing_source") == "missing"
+            or t_start is None
+            or t_end is None
+            or float(t_end) <= float(t_start)
+        ):
+            continue
+        timed_turn_count += 1
+        interval = (float(t_start), float(t_end))
+        eff = t.get("effective_role")
+        if eff == "agent":
+            agent_intervals.append(interval)
+        elif eff == "customer":
+            cust_intervals.append(interval)
+        else:
+            unknown_intervals.append(interval)
+
+    if timed_turn_count == 0:
+        timing_status: Literal["measured", "partial", "missing"] = "missing"
+    elif timed_turn_count == len(turns):
+        timing_status = "measured"
+    else:
+        timing_status = "partial"
+
+    agent_time = intervals_duration(agent_intervals)
+    cust_time = intervals_duration(cust_intervals)
+    all_time = intervals_duration(agent_intervals + cust_intervals + unknown_intervals)
+    identified_union = intervals_duration(agent_intervals + cust_intervals)
+    unknown_only_time = max(0.0, all_time - identified_union)
+
+    unknown_ratio = round(unknown_only_time / all_time, 3) if all_time > 0 else None
+    total_talk_time_s = round(all_time, 3) if timing_status != "missing" else None
+
+    if not agent_turns or timing_status == "missing":
+        agent_ratio: float | None = None
+    elif (agent_time + cust_time) > 0:
+        agent_ratio = round(agent_time / (agent_time + cust_time), 3)
+    else:
+        agent_ratio = None
+
+    if not cust_turns or timing_status == "missing":
+        cust_ratio: float | None = None
+    elif (agent_time + cust_time) > 0:
+        cust_ratio = round(cust_time / (agent_time + cust_time), 3)
+    else:
+        cust_ratio = None
+
+    if agent_turns and cust_turns and cust_time > 0 and timing_status != "missing":
+        talk_listen: float | None = round(agent_time / cust_time, 2)
+    else:
+        talk_listen = None
+
     return {
-        "agent_talk_ratio": round(a_ratio, 3),
-        "customer_talk_ratio": round(c_ratio, 3),
-        "talk_listen_ratio": round(listen_r, 2),
+        "agent_talk_ratio": agent_ratio,
+        "customer_talk_ratio": cust_ratio,
+        "talk_listen_ratio": talk_listen,
+        "agent_talk_time_s": round(agent_time, 3) if timing_status != "missing" else None,
+        "customer_talk_time_s": round(cust_time, 3) if timing_status != "missing" else None,
+        "total_talk_time_s": total_talk_time_s,
+        "unknown_role_time_ratio": unknown_ratio,
+        "timing_status": timing_status,
+        "num_agent_turns": len(agent_turns),
+        "num_customer_turns": len(cust_turns),
     }
 
 
 def compute_question_density(
-    segments: list[dict[str, Any] | Segment],
+    segments: Sequence[dict[str, Any] | Segment],
     role_map: dict[str, str] | None = None,
-) -> dict[str, float]:
-    """Questions per turn for agent and customer."""
-    agent_qs = 0
-    agent_turns = 0
-    cust_qs = 0
-    cust_turns = 0
-    for seg in segments or []:
-        text = _get_text(seg).lower()
-        role = speaker_role(_get_speaker(seg), role_map)
-        q_count = text.count("?") + sum(
-            1 for w in ("vad", "hur", "varför", "kan du", "får jag", "skulle du") if w in text
-        )
-        if role == "agent":
-            agent_turns += 1
-            agent_qs += q_count
-        elif role == "customer":
-            cust_turns += 1
-            cust_qs += q_count
+    *,
+    view: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Count delimited question acts per verified agent and customer turn."""
+    turn_view = view or build_verified_turn_view(segments or [], role_map=role_map)
+    turns = list(turn_view.get("turns") or [])
+
+    agent_turns = [t for t in turns if t.get("effective_role") == "agent"]
+    cust_turns = [t for t in turns if t.get("effective_role") == "customer"]
+
+    agent_qs: int | None = (
+        sum(count_questions_in_text(str(t.get("text") or "")) for t in agent_turns)
+        if agent_turns
+        else None
+    )
+    cust_qs: int | None = (
+        sum(count_questions_in_text(str(t.get("text") or "")) for t in cust_turns)
+        if cust_turns
+        else None
+    )
     return {
-        "agent_question_density": round(agent_qs / max(1, agent_turns), 2),
-        "customer_question_density": round(cust_qs / max(1, cust_turns), 2),
-        "num_agent_turns": agent_turns,
-        "num_customer_turns": cust_turns,
+        "agent_question_count": agent_qs,
+        "customer_question_count": cust_qs,
+        "agent_question_density": (
+            round(agent_qs / len(agent_turns), 2) if agent_qs is not None else None
+        ),
+        "customer_question_density": (
+            round(cust_qs / len(cust_turns), 2) if cust_qs is not None else None
+        ),
+        "num_agent_turns": len(agent_turns),
+        "num_customer_turns": len(cust_turns),
     }
 
 
 def compute_lexical_formality(
-    segments: list[dict[str, Any] | Segment],
+    segments: Sequence[dict[str, Any] | Segment],
     role_map: dict[str, str] | None = None,
-) -> float:
-    """0.0 (very casual) .. 1.0 (professional Swedish service speak)."""
+    *,
+    view: dict[str, Any] | None = None,
+) -> float | None:
+    """0.0..1.0 formality over verified agent turns, or None if no agent identified."""
+    turn_view = view or build_verified_turn_view(segments or [], role_map=role_map)
     agent_texts = [
-        _get_text(seg).lower()
-        for seg in (segments or [])
-        if speaker_role(_get_speaker(seg), role_map) == "agent"
+        str(t.get("text") or "").lower()
+        for t in (turn_view.get("turns") or [])
+        if t.get("effective_role") == "agent" and str(t.get("text") or "").strip()
     ]
     if not agent_texts:
-        return 0.5
+        return None
     formal_hits = sum(1 for t in agent_texts for m in FORMAL_MARKERS if m in t)
     casual_hits = sum(1 for t in agent_texts for m in CASUAL_MARKERS if m in t)
-    # Bias toward formal baseline in service context
     score = 0.55 + 0.15 * (formal_hits - casual_hits)
     return max(0.0, min(1.0, round(score, 2)))
 
 
 def compute_sentiment_variance(
-    segments: list[dict[str, Any] | Segment],
+    segments: Sequence[dict[str, Any] | Segment],
     role_map: dict[str, str] | None = None,
-    sentiment_results: list[dict[str, Any]] | None = None,
-) -> float:
-    """Variance of mapped sentiment for agent's turns. Pure python, no numpy."""
-    if not sentiment_results or len(sentiment_results) != len(segments):
-        # fallback: no variance signal
-        return 0.0
-    agent_scores: list[float] = []
-    for i, seg in enumerate(segments):
-        role = speaker_role(_get_speaker(seg), role_map)
-        if role != "agent":
-            continue
-        score = signed_sentiment(sentiment_results[i])
-        if score is not None:
-            agent_scores.append(score)
+    sentiment_results: Sequence[dict[str, Any]] | None = None,
+    *,
+    view: dict[str, Any] | None = None,
+) -> float | None:
+    """Variance of valid sentiment for verified agent turns, or None when < 2 observations."""
+    turn_view = view or build_verified_turn_view(
+        segments or [], role_map=role_map, sentiment_results=sentiment_results
+    )
+    if not turn_view.get("sentiment_provided"):
+        return None
+    agent_scores = [
+        float(t["sentiment"])
+        for t in (turn_view.get("turns") or [])
+        if t.get("effective_role") == "agent"
+        and t.get("sentiment_status") == "measured"
+        and t.get("sentiment") is not None
+    ]
     if len(agent_scores) < 2:
-        return 0.0
+        return None
     mean = sum(agent_scores) / len(agent_scores)
     var = sum((x - mean) ** 2 for x in agent_scores) / len(agent_scores)
     return round(max(0.0, min(1.0, var)), 3)
 
 
-def compute_intervention_count(
-    segments: list[dict[str, Any] | Segment],
+def compute_turn_timing_dynamics(
+    segments: Sequence[dict[str, Any] | Segment],
     role_map: dict[str, str] | None = None,
-) -> int:
-    """Crude proxy: agent turns that follow a customer turn (normal flow) vs rapid switches.
-    For v1 we count "agent speaks after customer negative or long turn" as potential intervention.
-    More accurate with word-level timing in future.
-    """
-    count = 0
-    prev_role = None
-    for seg in segments or []:
-        role = speaker_role(_get_speaker(seg), role_map)
-        text = _get_text(seg)
-        if prev_role == "customer" and role == "agent":
-            # potential cut-in or normal response; count as intervention if customer turn was "heated"
-            if any(x in text.lower() for x in ("vänta", "men", "alltså")) or len(text) < 25:
-                count += 1
-            else:
-                count += 0  # normal turn-taking, don't overcount
-        prev_role = role
-    return max(0, count)
+    *,
+    view: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Separate positive pauses, confirming overlaps, overlap review, and disruptive cut-ins."""
+    turn_view = view or build_verified_turn_view(segments or [], role_map=role_map)
+    turns = list(turn_view.get("turns") or [])
+
+    agent_turns = [t for t in turns if t.get("effective_role") == "agent"]
+    if not agent_turns:
+        return {
+            "timing_status": "missing",
+            "overlap_s": None,
+            "positive_pause_count": None,
+            "confirming_overlap_count": None,
+            "review_overlap": False,
+            "interventions": None,
+            "events": [],
+        }
+
+    timed_turns = [
+        t
+        for t in turns
+        if t.get("timing_source") != "missing"
+        and t.get("start") is not None
+        and t.get("end") is not None
+        and float(t["end"]) > float(t["start"])
+    ]
+    if not timed_turns:
+        return {
+            "timing_status": "missing",
+            "overlap_s": None,
+            "positive_pause_count": None,
+            "confirming_overlap_count": None,
+            "review_overlap": False,
+            "interventions": None,
+            "events": [],
+        }
+
+    timing_status = "measured" if len(timed_turns) == len(turns) else "partial"
+    agent_intervals = [
+        (float(t["start"]), float(t["end"]))
+        for t in timed_turns
+        if t.get("effective_role") == "agent"
+    ]
+    cust_intervals = [
+        (float(t["start"]), float(t["end"]))
+        for t in timed_turns
+        if t.get("effective_role") == "customer"
+    ]
+    simul_intervals = [
+        (float(t["start"]), float(t["end"]))
+        for t in timed_turns
+        if t.get("overlap") and len(set(t.get("overlap_speakers") or [])) > 1
+    ]
+    overlap_intervals = merge_intervals(
+        intersect_intervals(agent_intervals, cust_intervals) + simul_intervals
+    )
+    overlap_s = round(intervals_duration(overlap_intervals), 3)
+
+    events: list[dict[str, Any]] = []
+    positive_pauses = 0
+    confirming_overlaps = 0
+    review_overlap = bool(overlap_s >= 0.5)
+    interventions = 0
+
+    chronological = sorted(timed_turns, key=lambda item: (float(item["start"]), float(item["end"])))
+    identified_chrono = [
+        t for t in chronological if t.get("effective_role") in {"agent", "customer"}
+    ]
+    for prev_t, curr_t in zip(identified_chrono, identified_chrono[1:], strict=False):
+        if prev_t.get("effective_role") != curr_t.get("effective_role"):
+            gap = float(curr_t["start"]) - float(prev_t["end"])
+            if gap > 0.3:
+                positive_pauses += 1
+                events.append(
+                    {
+                        "type": "positive_pause",
+                        "turn_id": curr_t.get("turn_id"),
+                        "speaker": curr_t.get("speaker"),
+                        "role": curr_t.get("effective_role"),
+                        "time": float(curr_t["start"]),
+                        "gap_s": round(gap, 3),
+                    }
+                )
+
+    cust_timed = [t for t in chronological if t.get("effective_role") == "customer"]
+    agent_timed = [t for t in chronological if t.get("effective_role") == "agent"]
+
+    confirming_only_mask = bool(agent_timed and cust_timed and overlap_s > 0)
+    for a_idx, a_t in enumerate(agent_timed):
+        a_start, a_end = float(a_t["start"]), float(a_t["end"])
+        a_text = str(a_t.get("text") or "").strip()
+        is_confirming = (
+            (a_end - a_start) < 1.5
+            and len(a_text.split()) <= 2
+            and "?" not in a_text
+            and not _NEGATION_RE.search(a_text)
+            and bool(_CONFIRMING_BACKCHANNEL_RE.match(a_text))
+        )
+        for c_t in cust_timed:
+            c_start, c_end = float(c_t["start"]), float(c_t["end"])
+            ov_dur = min(a_end, c_end) - max(a_start, c_start)
+            if ov_dur <= 1e-6:
+                continue
+            if is_confirming:
+                confirming_overlaps += 1
+                events.append(
+                    {
+                        "type": "confirming_overlap",
+                        "turn_id": a_t.get("turn_id"),
+                        "speaker": a_t.get("speaker"),
+                        "role": "agent",
+                        "time": round(max(a_start, c_start), 3),
+                        "overlap_s": round(ov_dur, 3),
+                    }
+                )
+                continue
+
+            confirming_only_mask = False
+            agent_cut_in = a_start > c_start + 0.05 and a_start < c_end - 0.05
+            protest = bool(_INTERRUPTION_PROTEST_RE.search(str(c_t.get("text") or "")))
+            if not protest:
+                later_cust = [
+                    ct for ct in cust_timed if float(ct["start"]) >= a_start and ct is not c_t
+                ]
+                if later_cust:
+                    protest = bool(
+                        _INTERRUPTION_PROTEST_RE.search(str(later_cust[0].get("text") or ""))
+                    )
+            cut_cue = bool(_CUT_IN_CUE_RE.search(a_text))
+
+            if ov_dur >= 0.5 and agent_cut_in and (cut_cue or protest):
+                interventions += 1
+                review_overlap = True
+                events.append(
+                    {
+                        "type": "potential_disruptive_interruption",
+                        "turn_id": a_t.get("turn_id"),
+                        "speaker": a_t.get("speaker"),
+                        "role": "agent",
+                        "time": round(a_start, 3),
+                        "overlap_s": round(ov_dur, 3),
+                        "index": a_idx,
+                    }
+                )
+            elif ov_dur >= 0.5:
+                review_overlap = True
+                events.append(
+                    {
+                        "type": "overlap_review",
+                        "turn_id": a_t.get("turn_id"),
+                        "speaker": a_t.get("speaker"),
+                        "role": "agent",
+                        "time": round(max(a_start, c_start), 3),
+                        "overlap_s": round(ov_dur, 3),
+                    }
+                )
+
+    if (
+        confirming_only_mask
+        and interventions == 0
+        and not any(e["type"] == "overlap_review" for e in events)
+    ):
+        review_overlap = False
+
+    return {
+        "timing_status": timing_status,
+        "overlap_s": overlap_s,
+        "positive_pause_count": positive_pauses,
+        "confirming_overlap_count": confirming_overlaps,
+        "review_overlap": review_overlap,
+        "interventions": interventions,
+        "events": events,
+    }
+
+
+def compute_intervention_count(
+    segments: Sequence[dict[str, Any] | Segment],
+    role_map: dict[str, str] | None = None,
+    *,
+    view: dict[str, Any] | None = None,
+) -> int | None:
+    """Return potential disruptive agent interruption count (or None without timing/agent)."""
+    dyn = compute_turn_timing_dynamics(segments, role_map=role_map, view=view)
+    raw = dyn.get("interventions")
+    return int(raw) if isinstance(raw, int) and not isinstance(raw, bool) else None
 
 
 def compute_empathy_and_deescalation(
-    segments: list[dict[str, Any] | Segment],
+    segments: Sequence[dict[str, Any] | Segment],
     role_map: dict[str, str] | None = None,
-    sentiment_results: list[dict[str, Any]] | None = None,
-) -> dict[str, float]:
-    """Local empathy (0-1) and de-escalation effectiveness.
+    sentiment_results: Sequence[dict[str, Any]] | None = None,
+    *,
+    view: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Compute local empathy and de-escalation without fabricated fallback values."""
+    turn_view = view or build_verified_turn_view(
+        segments or [], role_map=role_map, sentiment_results=sentiment_results
+    )
+    turns = list(turn_view.get("turns") or [])
+    agent_turns = [t for t in turns if t.get("effective_role") == "agent"]
+    cust_turns = [t for t in turns if t.get("effective_role") == "customer"]
 
-    Empathy: presence of markers in agent turns that follow customer frustration.
-    De-escalation: did customer sentiment recover after agent's response?
-    """
+    if not agent_turns:
+        return {
+            "empathy_score": None,
+            "empathy_status": "not_evaluable",
+            "empathy_reason": "no_identified_agent",
+            "empathy_opportunities": None,
+            "empathy_evidence_refs": [],
+            "de_escalation_effectiveness": None,
+            "de_escalation_status": "not_evaluable",
+            "de_escalation_reason": "no_identified_agent",
+            "de_escalation_observations": 0,
+        }
+
+    if not cust_turns:
+        return {
+            "empathy_score": None,
+            "empathy_status": "not_evaluable",
+            "empathy_reason": "no_customer_turns",
+            "empathy_opportunities": None,
+            "empathy_evidence_refs": [],
+            "de_escalation_effectiveness": None,
+            "de_escalation_status": "not_evaluable",
+            "de_escalation_reason": "no_customer_turns",
+            "de_escalation_observations": 0,
+        }
+
     empathy_hits = 0
     opportunities = 0
+    empathy_refs: list[MetricEvidenceRef] = []
     recovery_scores: list[float] = []
-
-    sent_map = {}
-    if sentiment_results and len(sentiment_results) == len(segments):
-        for i, sr in enumerate(sentiment_results):
-            score = signed_sentiment(sr)
-            if score is not None:
-                sent_map[i] = score
+    cust_measured_count = 0
+    cust_excluded_or_missing = False
 
     prev_cust_neg_idx: int | None = None
-    for i, seg in enumerate(segments or []):
-        role = speaker_role(_get_speaker(seg), role_map)
-        text = _get_text(seg).lower()
-        if role == "customer":
-            if sent_map.get(i, 0) < -0.3:
-                prev_cust_neg_idx = i
-                opportunities += 1
+    for i, turn in enumerate(turns):
+        eff = turn.get("effective_role")
+        text = str(turn.get("text") or "").lower()
+        if eff == "customer":
+            if turn.get("sentiment_status") == "measured" and turn.get("sentiment") is not None:
+                cust_measured_count += 1
+                if float(turn["sentiment"]) < -0.3:
+                    prev_cust_neg_idx = i
+                    opportunities += 1
+                else:
+                    prev_cust_neg_idx = None
             else:
+                cust_excluded_or_missing = True
                 prev_cust_neg_idx = None
             continue
 
-        if role == "agent" and prev_cust_neg_idx is not None:
-            # agent response after neg customer turn
+        if eff == "agent" and prev_cust_neg_idx is not None:
             has_empathy = any(m in text for m in EMPATHY_MARKERS)
             has_deesc = any(m in text for m in DE_ESCALATION_MARKERS)
             if has_empathy or has_deesc:
                 empathy_hits += 1
-            # check recovery in next 1-2 customer turns
-            for j in range(i + 1, min(i + 3, len(segments))):
-                if speaker_role(_get_speaker(segments[j]), role_map) == "customer":
-                    if j not in sent_map:
+                empathy_refs.append(_turn_evidence_ref(turn))
+            for j in range(i + 1, min(i + 3, len(turns))):
+                next_t = turns[j]
+                if next_t.get("effective_role") == "customer":
+                    if (
+                        next_t.get("sentiment_status") != "measured"
+                        or next_t.get("sentiment") is None
+                    ):
                         break
-                    next_sc = sent_map[j]
-                    if next_sc > -0.2:  # recovery
+                    next_sc = float(next_t["sentiment"])
+                    if next_sc > -0.2:
                         recovery_scores.append(1.0)
                     elif next_sc < -0.4:
                         recovery_scores.append(0.0)
@@ -374,54 +790,98 @@ def compute_empathy_and_deescalation(
                     break
             prev_cust_neg_idx = None
 
-    empathy = min(1.0, empathy_hits / max(1, opportunities)) if opportunities > 0 else 0.4
-    deesc = sum(recovery_scores) / max(1, len(recovery_scores)) if recovery_scores else 0.5
+    sentiment_provided = bool(turn_view.get("sentiment_provided"))
+    sentiment_failed = bool(turn_view.get("sentiment_failed"))
+
+    if opportunities > 0:
+        emp_score: float | None = round(min(1.0, empathy_hits / opportunities), 2)
+        emp_status: MetricStatus = "measured"
+        emp_reason: str | None = None
+        emp_opps_out: int | None = opportunities
+    elif (
+        not sentiment_provided
+        or sentiment_failed
+        or cust_measured_count == 0
+        or cust_excluded_or_missing
+    ):
+        emp_score = None
+        emp_status = "not_evaluable"
+        if not sentiment_provided:
+            emp_reason = "sentiment_not_provided"
+        elif sentiment_failed:
+            emp_reason = "sentiment_unavailable"
+        else:
+            emp_reason = "mixed_or_missing_customer_sentiment"
+        emp_opps_out = None
+    else:
+        emp_score = None
+        emp_status = "not_applicable"
+        emp_reason = "no_customer_frustration"
+        emp_opps_out = 0
+
+    if recovery_scores:
+        deesc_score: float | None = round(sum(recovery_scores) / len(recovery_scores), 2)
+        deesc_status: MetricStatus = "measured"
+        deesc_reason: str | None = None
+    elif opportunities > 0:
+        deesc_score = None
+        deesc_status = "not_evaluable"
+        deesc_reason = "missing_followup_sentiment"
+    elif emp_status == "not_applicable":
+        deesc_score = None
+        deesc_status = "not_applicable"
+        deesc_reason = "no_customer_frustration"
+    else:
+        deesc_score = None
+        deesc_status = "not_evaluable"
+        deesc_reason = emp_reason
+
     return {
-        "empathy_score": round(empathy, 2),
-        "de_escalation_effectiveness": round(deesc, 2),
-        "empathy_opportunities": opportunities,
+        "empathy_score": emp_score,
+        "empathy_status": emp_status,
+        "empathy_reason": emp_reason,
+        "empathy_opportunities": emp_opps_out,
+        "empathy_evidence_refs": empathy_refs,
+        "de_escalation_effectiveness": deesc_score,
+        "de_escalation_status": deesc_status,
+        "de_escalation_reason": deesc_reason,
+        "de_escalation_observations": len(recovery_scores),
     }
 
 
 def compute_compliance_flags(
-    segments: list[dict[str, Any] | Segment],
+    segments: Sequence[dict[str, Any] | Segment],
     role_map: dict[str, str] | None = None,
-    talk_ratios: dict[str, float] | None = None,
+    talk_ratios: dict[str, Any] | None = None,
+    *,
+    view: dict[str, Any] | None = None,
 ) -> list[str]:
-    """Rule-based obvious compliance/process flags. Actionable immediately."""
-    flags: list[str] = []
+    """Rule-based compliance flags restricted strictly to verified turns."""
     if not segments:
-        return flags
+        return []
+    turn_view = view or build_verified_turn_view(segments, role_map=role_map)
+    turns = list(turn_view.get("turns") or [])
+    agent_turns = [t for t in turns if t.get("effective_role") == "agent"]
+    cust_turns = [t for t in turns if t.get("effective_role") == "customer"]
 
-    # 1. Missing greeting in first agent turn
-    first_agent_text = ""
-    for seg in segments:
-        if speaker_role(_get_speaker(seg), role_map) == "agent":
-            first_agent_text = _get_text(seg).lower()
-            break
+    if not agent_turns:
+        return []
+
+    flags: list[str] = []
+
+    first_agent_text = str(agent_turns[0].get("text") or "").lower()
     if first_agent_text and not any(g in first_agent_text for g in GREETING_KEYWORDS):
         flags.append("missing_greeting")
 
-    # 2. No empathy after frustration (we can detect opportunity without marker)
-    # Simplified: if any customer neg and no empathy marker anywhere from agent
     has_any_empathy = any(
-        any(m in _get_text(seg).lower() for m in EMPATHY_MARKERS)
-        for seg in segments
-        if speaker_role(_get_speaker(seg), role_map) == "agent"
+        any(m in str(t.get("text") or "").lower() for m in EMPATHY_MARKERS) for t in agent_turns
     )
-    has_frustration = False
-    for seg in segments:
-        if speaker_role(_get_speaker(seg), role_map) == "customer" and any(
-            w in _get_text(seg).lower()
-            for w in ("arg", "frustr", "inte bra", "fel", "funkar inte", "vänta")
-        ):
-            has_frustration = True
-            break
+    has_frustration = any(_FRUSTRATION_RE.search(str(t.get("text") or "")) for t in cust_turns)
     if has_frustration and not has_any_empathy:
         flags.append("no_empathy_on_frustration")
 
-    # 3. Dominating airtime
-    if talk_ratios and talk_ratios.get("talk_listen_ratio", 1.0) > 2.5:
+    tl_ratio = talk_ratios.get("talk_listen_ratio") if talk_ratios else None
+    if isinstance(tl_ratio, int | float) and tl_ratio > 2.5:
         flags.append("dominating_airtime")
 
     return flags
@@ -432,49 +892,51 @@ def compute_compliance_flags(
 # -----------------------------------------------------------------------------
 
 
+def _build_metric_entry(
+    *,
+    value: float | int | None,
+    unit: str,
+    opportunities: int | None = None,
+    observations: int = 0,
+    status: MetricStatus | None = None,
+    reason: str | None = None,
+    evidence_refs: list[MetricEvidenceRef] | None = None,
+) -> MeasuredMetric:
+    resolved_status: MetricStatus = (
+        status if status is not None else ("measured" if value is not None else "not_evaluable")
+    )
+    return MeasuredMetric(
+        value=value if resolved_status == "measured" else None,
+        unit=unit,
+        status=resolved_status,
+        reason=reason,
+        opportunities=opportunities,
+        observations=observations,
+        evidence_refs=list(evidence_refs or []),
+        method_version=_METRIC_METHOD_VERSION,
+    )
+
+
 def compute_call_agent_performance(
-    segments: list[dict[str, Any] | Segment],
+    segments: Sequence[dict[str, Any] | Segment],
     role_map: dict[str, str] | None = None,
-    sentiment_results: list[dict[str, Any]] | None = None,
+    sentiment_results: Sequence[dict[str, Any]] | None = None,
     profile_name: str = "callcenter",
 ) -> CallAgentPerformance:
-    """Compute full per-call agent + customer metrics + local hints.
-
-    This is the primary function to call from pipeline.py after local analyzers
-    (and before or after LLM depending on profile).
-
-    Returns validated Pydantic model ready for .model_dump() into report.
-    """
+    """Compute per-call agent/customer metrics using verified word turns without fake fallbacks."""
     if not segments:
-        # graceful zero
         zero_agent = AgentMetrics(
-            talk_ratio=0.5,
-            talk_listen_ratio=1.0,
-            question_density=0.0,
-            lexical_formality=0.5,
-            sentiment_variance=0.0,
-            intervention_count=0,
-            empathy_score=0.0,
-            de_escalation_effectiveness=0.0,
-            num_agent_turns=0,
-            num_customer_turns=0,
-            total_talk_time_s=0.0,
+            status="not_evaluable",
+            status_reason="empty_transcript",
+            timing_status="missing",
         )
-        zero_cust = CustomerMetrics(
-            talk_ratio=0.5,
-            sentiment_slope=0.0,
-            sentiment_observations=0,
-            frustration_peaks=0,
-            question_count=0,
-            resolution_indicators=0.0,
-        )
+        zero_cust = CustomerMetrics()
         return CallAgentPerformance(
             agent=zero_agent,
             customer=zero_cust,
             evidence_summary=None,
         )
 
-    # Check bounded content-hash cache (see module docstring for invalidation strategy)
     cache_key = _hash_for_cache(
         segments,
         role_map,
@@ -489,84 +951,185 @@ def compute_call_agent_performance(
         logger.debug("agent_performance cache hit for %s", cache_key)
         return _PERF_CACHE[cache_key]
 
-    # 1. Ratios (cached inner)
-    ratios = compute_talk_ratios(segments, role_map)
-    qdens = compute_question_density(segments, role_map)
-    formality = compute_lexical_formality(segments, role_map)
-    variance = compute_sentiment_variance(segments, role_map, sentiment_results)
-    interventions = compute_intervention_count(segments, role_map)
-    emp_deesc = compute_empathy_and_deescalation(segments, role_map, sentiment_results)
-    flags = compute_compliance_flags(segments, role_map, ratios)
+    turn_view = build_verified_turn_view(
+        segments, role_map=role_map, sentiment_results=sentiment_results
+    )
+    turns = list(turn_view.get("turns") or [])
+    agent_turns = [t for t in turns if t.get("effective_role") == "agent"]
+    cust_turns = [t for t in turns if t.get("effective_role") == "customer"]
 
-    # Build Pydantic objects (will validate)
+    ratios = compute_talk_ratios(segments, role_map, view=turn_view)
+    qdens = compute_question_density(segments, role_map, view=turn_view)
+    formality = compute_lexical_formality(segments, role_map, view=turn_view)
+    variance = compute_sentiment_variance(segments, role_map, sentiment_results, view=turn_view)
+    timing_dyn = compute_turn_timing_dynamics(segments, role_map, view=turn_view)
+    emp_deesc = compute_empathy_and_deescalation(
+        segments, role_map, sentiment_results, view=turn_view
+    )
+    flags = compute_compliance_flags(segments, role_map, ratios, view=turn_view)
+
+    has_agent = len(agent_turns) > 0
+    agent_status: MetricStatus = "measured" if has_agent else "not_evaluable"
+    agent_reason = None if has_agent else "no_identified_agent"
+    agent_refs = [_turn_evidence_ref(t) for t in agent_turns[:5]]
+
+    timing_status = ratios["timing_status"]
+    timing_missing_reason = (
+        agent_reason
+        if not has_agent
+        else ("missing_timing" if timing_status == "missing" else None)
+    )
+    metrics_v2: dict[str, MeasuredMetric] = {
+        "talk_ratio": _build_metric_entry(
+            value=ratios["agent_talk_ratio"],
+            unit="ratio",
+            observations=len(agent_turns),
+            reason=timing_missing_reason
+            or ("missing_customer_time" if ratios["agent_talk_ratio"] is None else None),
+            evidence_refs=agent_refs,
+        ),
+        "talk_listen_ratio": _build_metric_entry(
+            value=ratios["talk_listen_ratio"],
+            unit="ratio",
+            observations=len(agent_turns) if ratios["talk_listen_ratio"] is not None else 0,
+            reason=timing_missing_reason
+            or ("missing_customer_time" if ratios["talk_listen_ratio"] is None else None),
+        ),
+        "question_count": _build_metric_entry(
+            value=qdens["agent_question_count"],
+            unit="count",
+            observations=len(agent_turns),
+            reason=agent_reason,
+            evidence_refs=agent_refs,
+        ),
+        "question_density": _build_metric_entry(
+            value=qdens["agent_question_density"],
+            unit="questions_per_turn",
+            observations=len(agent_turns),
+            reason=agent_reason,
+        ),
+        "lexical_formality": _build_metric_entry(
+            value=formality,
+            unit="score_0_1",
+            observations=len(agent_turns),
+            reason=agent_reason,
+        ),
+        "sentiment_variance": _build_metric_entry(
+            value=variance,
+            unit="variance",
+            observations=len(agent_turns) if variance is not None else 0,
+            reason=agent_reason or ("insufficient_agent_sentiment" if variance is None else None),
+        ),
+        "empathy": _build_metric_entry(
+            value=emp_deesc["empathy_score"],
+            unit="score_0_1",
+            status=emp_deesc["empathy_status"],
+            reason=emp_deesc["empathy_reason"],
+            opportunities=emp_deesc["empathy_opportunities"],
+            observations=len(emp_deesc["empathy_evidence_refs"]),
+            evidence_refs=emp_deesc["empathy_evidence_refs"],
+        ),
+        "de_escalation": _build_metric_entry(
+            value=emp_deesc["de_escalation_effectiveness"],
+            unit="score_0_1",
+            status=emp_deesc["de_escalation_status"],
+            reason=emp_deesc["de_escalation_reason"],
+            opportunities=emp_deesc["empathy_opportunities"],
+            observations=emp_deesc["de_escalation_observations"],
+        ),
+        "overlap_seconds": _build_metric_entry(
+            value=timing_dyn["overlap_s"],
+            unit="seconds",
+            observations=len(timing_dyn["events"]),
+            reason=timing_missing_reason,
+        ),
+        "interventions": _build_metric_entry(
+            value=timing_dyn["interventions"],
+            unit="count",
+            observations=len(agent_turns) if timing_dyn["interventions"] is not None else 0,
+            reason=timing_missing_reason,
+        ),
+        "unknown_role_time_ratio": _build_metric_entry(
+            value=ratios["unknown_role_time_ratio"],
+            unit="ratio",
+            observations=len(turns) if ratios["unknown_role_time_ratio"] is not None else 0,
+            reason="missing_timing" if ratios["unknown_role_time_ratio"] is None else None,
+        ),
+    }
+
     agent_m = AgentMetrics(
         talk_ratio=ratios["agent_talk_ratio"],
         talk_listen_ratio=ratios["talk_listen_ratio"],
         question_density=qdens["agent_question_density"],
+        question_count=qdens["agent_question_count"],
         lexical_formality=formality,
         sentiment_variance=variance,
-        intervention_count=interventions,
+        intervention_count=timing_dyn["interventions"],
         empathy_score=emp_deesc["empathy_score"],
         de_escalation_effectiveness=emp_deesc["de_escalation_effectiveness"],
         compliance_flags=flags,
         num_agent_turns=int(qdens["num_agent_turns"]),
         num_customer_turns=int(qdens["num_customer_turns"]),
-        total_talk_time_s=sum(_segment_duration(s) for s in segments),
+        total_talk_time_s=ratios["total_talk_time_s"],
+        status=agent_status,
+        status_reason=agent_reason,
+        overlap_seconds=timing_dyn["overlap_s"],
+        positive_pause_count=timing_dyn["positive_pause_count"],
+        overlap_review_needed=bool(timing_dyn["review_overlap"]),
+        unknown_role_time_ratio=ratios["unknown_role_time_ratio"],
+        timing_status=timing_status,
+        metrics_v2=metrics_v2,
+        method_version=_METRIC_METHOD_VERSION,
     )
 
-    # Customer side (simplified slope from sentiment if available)
-    cust_talk = ratios["customer_talk_ratio"]
-    slope = 0.0
+    cust_scores: list[float] = []
     frust = 0
-    res_ind = 0.0
-    cust_scores = []
-    if sentiment_results and len(sentiment_results) == len(segments):
-        for i, sr in enumerate(sentiment_results):
-            if speaker_role(_get_speaker(segments[i]), role_map) == "customer":
-                sc = signed_sentiment(sr)
-                if sc is None:
-                    continue
-                cust_scores.append(sc)
-                if sc < -0.6:
-                    frust += 1
-        if len(cust_scores) >= 2:
-            slope = round(cust_scores[-1] - cust_scores[0], 2)
-        # resolution at end
-        last_cust_texts = [
-            _get_text(segments[i]).lower()
-            for i in range(len(segments) - 1, -1, -1)
-            if speaker_role(_get_speaker(segments[i]), role_map) == "customer"
-        ][:2]
+    for t in cust_turns:
+        if t.get("sentiment_status") == "measured" and t.get("sentiment") is not None:
+            sc = float(t["sentiment"])
+            cust_scores.append(sc)
+            if sc < -0.6:
+                frust += 1
+
+    slope: float | None = (
+        round(cust_scores[-1] - cust_scores[0], 2) if len(cust_scores) >= 2 else None
+    )
+
+    res_ind: float | None = None
+    if cust_turns and turn_view.get("sentiment_provided"):
+        last_cust_texts = [str(t.get("text") or "").lower() for t in reversed(cust_turns)][:2]
         res_hits = sum(1 for t in last_cust_texts for m in RESOLUTION_MARKERS if m in t)
-        res_ind = min(1.0, res_hits / 2.0)
+        res_ind = round(min(1.0, res_hits / 2.0), 2)
 
     cust_m = CustomerMetrics(
-        talk_ratio=cust_talk,
+        talk_ratio=ratios["customer_talk_ratio"],
         sentiment_slope=slope,
         sentiment_observations=len(cust_scores),
         frustration_peaks=frust,
-        question_count=int(
-            qdens.get("customer_question_density", 0) * qdens.get("num_customer_turns", 1)
-        ),
-        resolution_indicators=round(res_ind, 2),
+        question_count=qdens["customer_question_count"],
+        resolution_indicators=res_ind,
     )
 
-    # Local actionable hints (evidence light but immediate value)
     hints: list[str] = []
-    if "missing_greeting" in flags:
-        hints.append(
-            "Agent bör inleda med en tydlig hälsningsfras (t.ex. 'Hej, välkommen till kundtjänst')."
-        )
-    if "no_empathy_on_frustration" in flags:
-        hints.append(
-            "Vid tecken på frustration: använd empatifraser som 'Jag förstår att det här är frustrerande' tidigt."
-        )
-    if agent_m.talk_listen_ratio > 2.0:
-        hints.append(
-            "Agent dominerar taltiden – ställ fler öppna frågor och låt kunden tala färdigt."
-        )
-    if emp_deesc["empathy_score"] < 0.3 and emp_deesc["empathy_opportunities"] > 0:
-        hints.append("Fler empatimarkörer behövs efter kundens negativa yttranden.")
+    if has_agent:
+        if "missing_greeting" in flags:
+            hints.append(
+                "Agent bör inleda med en tydlig hälsningsfras (t.ex. 'Hej, välkommen till kundtjänst')."
+            )
+        if "no_empathy_on_frustration" in flags:
+            hints.append(
+                "Vid tecken på frustration: använd empatifraser som 'Jag förstår att det här är frustrerande' tidigt."
+            )
+        if agent_m.talk_listen_ratio is not None and agent_m.talk_listen_ratio > 2.0:
+            hints.append(
+                "Agent dominerar taltiden – ställ fler öppna frågor och låt kunden tala färdigt."
+            )
+        if (
+            agent_m.empathy_score is not None
+            and (emp_deesc.get("empathy_opportunities") or 0) > 0
+            and agent_m.empathy_score < 0.3
+        ):
+            hints.append("Fler empatimarkörer behövs efter kundens negativa yttranden.")
 
     evidence_sum = None
     if flags or hints:
@@ -578,23 +1141,19 @@ def compute_call_agent_performance(
         local_coaching_hints=hints,
         evidence_summary=evidence_sum,
     )
+    emp_log = f"{agent_m.empathy_score:.2f}" if agent_m.empathy_score is not None else "n/a"
     logger.debug(
-        "Agent performance computed | agent_turns=%d empathy=%.2f flags=%s",
+        "Agent performance computed | status=%s agent_turns=%d empathy=%s flags=%s",
+        agent_m.status,
         agent_m.num_agent_turns,
-        agent_m.empathy_score,
+        emp_log,
         flags,
     )
 
-    # Store in bounded cache
     _PERF_CACHE[cache_key] = perf
     if len(_PERF_CACHE) > _MAX_PERF_CACHE_SIZE:
         _PERF_CACHE.popitem(last=False)
     return perf
-
-
-# (Removed dead placeholder _compute..._cached per review. Real bounded content-hash cache
-# is now wired into compute_call_agent_performance above. See _PERF_CACHE and module docstring
-# for pre-computation + invalidation strategy. Full Redis/file layer planned for 4.5.)
 
 
 # -----------------------------------------------------------------------------
@@ -602,49 +1161,70 @@ def compute_call_agent_performance(
 # -----------------------------------------------------------------------------
 
 
+def _mean_or_none(values: list[float | None]) -> tuple[float | None, int]:
+    present = [float(v) for v in values if v is not None]
+    if not present:
+        return None, 0
+    return round(sum(present) / len(present), 3), len(present)
+
+
 def aggregate_agent_performance(
     per_call_perfs: list[CallAgentPerformance],
     agent_id: str | None = None,
 ) -> dict[str, Any]:
-    """Simple aggregate stats over a list of per-call performances for one agent.
-
-    Returns dict ready for storage / dashboard. No LLM.
-    Invalidation: recompute when new calls for the agent arrive (time-windowed).
-    """
+    """Aggregate stats over per-call performances using only measured observations."""
     if not per_call_perfs:
-        return {"agent_id": agent_id, "call_count": 0, "averages": {}}
+        return {
+            "agent_id": agent_id,
+            "call_count": 0,
+            "averages": {},
+            "observations": {},
+            "method_version": _AGENT_AGG_METHOD_VERSION,
+        }
 
     n = len(per_call_perfs)
-    avg_empathy = sum(p.agent.empathy_score for p in per_call_perfs) / n
-    avg_talk_ratio = sum(p.agent.talk_ratio for p in per_call_perfs) / n
-    avg_formality = sum(p.agent.lexical_formality for p in per_call_perfs) / n
+    avg_empathy, emp_obs = _mean_or_none([p.agent.empathy_score for p in per_call_perfs])
+    avg_talk_ratio, talk_obs = _mean_or_none([p.agent.talk_ratio for p in per_call_perfs])
+    avg_formality, form_obs = _mean_or_none([p.agent.lexical_formality for p in per_call_perfs])
+    avg_deesc, deesc_obs = _mean_or_none(
+        [p.agent.de_escalation_effectiveness for p in per_call_perfs]
+    )
     total_flags = sum(len(p.agent.compliance_flags) for p in per_call_perfs)
-    avg_deesc = sum(p.agent.de_escalation_effectiveness for p in per_call_perfs) / n
 
-    # Simple "trend" proxy: compare first half vs second half if enough data
-    trend = "stable"
-    if n >= 4:
-        first_half = per_call_perfs[: n // 2]
-        second_half = per_call_perfs[n // 2 :]
-        e1 = sum(p.agent.empathy_score for p in first_half) / len(first_half)
-        e2 = sum(p.agent.empathy_score for p in second_half) / len(second_half)
+    emp_vals = [
+        float(p.agent.empathy_score) for p in per_call_perfs if p.agent.empathy_score is not None
+    ]
+    trend = "insufficient_data"
+    if len(emp_vals) >= 4:
+        mid = len(emp_vals) // 2
+        e1 = sum(emp_vals[:mid]) / mid
+        e2 = sum(emp_vals[mid:]) / (len(emp_vals) - mid)
         if e2 - e1 > 0.1:
             trend = "improving"
         elif e1 - e2 > 0.1:
             trend = "declining"
+        else:
+            trend = "stable"
 
     return {
         "agent_id": agent_id or "unknown",
         "call_count": n,
         "averages": {
-            "empathy_score": round(avg_empathy, 3),
-            "talk_ratio": round(avg_talk_ratio, 3),
-            "lexical_formality": round(avg_formality, 3),
-            "de_escalation_effectiveness": round(avg_deesc, 3),
+            "empathy_score": avg_empathy,
+            "talk_ratio": avg_talk_ratio,
+            "lexical_formality": avg_formality,
+            "de_escalation_effectiveness": avg_deesc,
+        },
+        "observations": {
+            "empathy_score": emp_obs,
+            "talk_ratio": talk_obs,
+            "lexical_formality": form_obs,
+            "de_escalation_effectiveness": deesc_obs,
         },
         "total_compliance_flags": total_flags,
         "avg_flags_per_call": round(total_flags / n, 2),
         "trend_empathy": trend,
+        "method_version": _AGENT_AGG_METHOD_VERSION,
         "computed_at": datetime.now(UTC).isoformat(),
     }
 
@@ -654,7 +1234,7 @@ def aggregate_team_performance(
 ) -> dict[str, Any]:
     """Team-level rollup (benchmark source for individual agents)."""
     if not per_call_perfs:
-        return {"team_call_count": 0}
+        return {"team_call_count": 0, "method_version": _AGENT_AGG_METHOD_VERSION}
     base = aggregate_agent_performance(per_call_perfs, agent_id="TEAM")
     base["team_call_count"] = base.pop("call_count")
     base["team_averages"] = base.pop("averages")
@@ -666,6 +1246,15 @@ __all__ = [
     "CustomerMetrics",
     "CallAgentPerformance",
     "compute_call_agent_performance",
+    "compute_compliance_flags",
+    "compute_empathy_and_deescalation",
+    "compute_intervention_count",
+    "compute_lexical_formality",
+    "compute_question_density",
+    "compute_sentiment_variance",
+    "compute_talk_ratios",
+    "compute_turn_timing_dynamics",
+    "count_questions_in_text",
     "aggregate_agent_performance",
     "aggregate_team_performance",
 ]

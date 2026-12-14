@@ -601,6 +601,8 @@ def _run_fas4_enrichment_body(
         )
         results["agent_performance"] = agent_perf.model_dump()
         local_assess = {
+            "status": agent_perf.agent.status,
+            "status_reason": agent_perf.agent.status_reason,
             "empathy_score": agent_perf.agent.empathy_score,
             "compliance_flags": agent_perf.agent.compliance_flags,
             "strengths": [],
@@ -610,16 +612,30 @@ def _run_fas4_enrichment_body(
             "source": "local_rules_fas4.1",
             "talk_listen_ratio": agent_perf.agent.talk_listen_ratio,
             "intervention_count": agent_perf.agent.intervention_count,
+            "metrics_v2": {
+                k: v.model_dump() for k, v in (agent_perf.agent.metrics_v2 or {}).items()
+            },
             "evidence_spans": [],
         }
         results["agent_assessment_local"] = local_assess
         results["agent_assessment"] = local_assess
         results["customer_metrics"] = agent_perf.customer.model_dump()
+        emp_s = (
+            f"{agent_perf.agent.empathy_score:.2f}"
+            if agent_perf.agent.empathy_score is not None
+            else "n/a"
+        )
+        talk_s = (
+            f"{agent_perf.agent.talk_ratio:.2f}"
+            if agent_perf.agent.talk_ratio is not None
+            else "n/a"
+        )
         logger.info(
-            "Fas 4.1 agent_performance computed | empathy=%.2f flags=%s talk_ratio=%.2f",
-            agent_perf.agent.empathy_score,
+            "Fas 4.1 agent_performance computed | status=%s empathy=%s flags=%s talk_ratio=%s",
+            agent_perf.agent.status,
+            emp_s,
             agent_perf.agent.compliance_flags,
-            agent_perf.agent.talk_ratio,
+            talk_s,
         )
 
     llm_result: dict[str, Any] = {}

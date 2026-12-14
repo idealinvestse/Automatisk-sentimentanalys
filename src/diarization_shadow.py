@@ -535,6 +535,17 @@ def _extract_side_metrics(
         raw_wt if isinstance(raw_wt, dict) else build_word_turns(seg_dicts, role_map=role_map)
     )
 
+    raw_ap = results.get("agent_performance")
+    ap: dict[str, Any] = raw_ap if isinstance(raw_ap, dict) else {}
+    raw_ap_agent = ap.get("agent")
+    ap_agent: dict[str, Any] = raw_ap_agent if isinstance(raw_ap_agent, dict) else {}
+    raw_mv2 = ap_agent.get("metrics_v2")
+    ap_metrics_v2: dict[str, Any] = raw_mv2 if isinstance(raw_mv2, dict) else {}
+    raw_emp = ap_metrics_v2.get("empathy")
+    emp_v2: dict[str, Any] = raw_emp if isinstance(raw_emp, dict) else {}
+    raw_al = results.get("active_listening")
+    al: dict[str, Any] = raw_al if isinstance(raw_al, dict) else {}
+
     raw_qa = results.get("qa")
     qa: dict[str, Any] = raw_qa if isinstance(raw_qa, dict) else {}
     raw_score = qa.get("overall_qa_score")
@@ -552,6 +563,9 @@ def _extract_side_metrics(
         "word_turn_count": int(wt.get("turn_count") or 0),
         "source_segment_count_preserved": wt.get("source_segment_count") == total_segs,
         "roles_detected": roles_detected,
+        "agent_status": ap_agent.get("status"),
+        "agent_empathy_status": emp_v2.get("status"),
+        "listening_status": al.get("status"),
         "qa_status": qa.get("status"),
         "qa_score": float(raw_score) if isinstance(raw_score, int | float) else None,
         "qa_coverage_ratio": float(raw_cov) if isinstance(raw_cov, int | float) else None,
@@ -611,7 +625,7 @@ def run_local_deterministic_eval(
 
     redacted_segs, shadow_results, _ = shadow_pipe._run_local_analysis(
         list(getattr(diared_transcript, "segments", None) or []),
-        selected_analyzers=["role", "sentiment", "compliance_risk"],
+        selected_analyzers=["role", "sentiment", "compliance_risk", "active_listening"],
         transcript=diared_transcript,
     )
     role_res = shadow_results.get("role") or {}

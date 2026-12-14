@@ -156,6 +156,16 @@ class RoleResult(BaseModel):
     roles: dict[str, str] = Field(default_factory=dict)
 
 
+class ActiveListeningSchema(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    listening_score: float | None = Field(default=None, ge=0, le=100)
+    backchannel_count: int = Field(default=0, ge=0)
+    status: Literal["measured", "not_applicable", "not_evaluable"] = "not_evaluable"
+    events: list[dict[str, Any]] = Field(default_factory=list)
+    tips: list[str] = Field(default_factory=list)
+
+
 def _register_builtin_schemas() -> None:
     AnalyzerResultRegistry.register("empathy", EmpathyResult)
     AnalyzerResultRegistry.register("customer_effort", CustomerEffortResult)
@@ -168,6 +178,7 @@ def _register_builtin_schemas() -> None:
     AnalyzerResultRegistry.register("intent", IntentSegmentResult)
     AnalyzerResultRegistry.register("trajectory", TrajectoryResult)
     AnalyzerResultRegistry.register("role", RoleResult)
+    AnalyzerResultRegistry.register("active_listening", ActiveListeningSchema)
 
 
 def get_typed_result(

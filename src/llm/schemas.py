@@ -34,9 +34,50 @@ the expected top-level shape.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+MetricStatus = Literal["measured", "not_applicable", "not_evaluable"]
+
+
+class MetricEvidenceRef(BaseModel):
+    """Structured turn/word provenance ref for local metrics without raw transcript copies."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    turn_id: str
+    role: Literal["agent", "customer", "unknown"] = "unknown"
+    segment_indices: list[int] = Field(default_factory=list)
+    word_refs: list[dict[str, int]] = Field(default_factory=list)
+    start: float | None = None
+    end: float | None = None
+    timing_source: Literal["word_timestamps", "segment_fallback", "missing"] = "missing"
+    speaker_source: str | None = None
+    overlap: bool = False
+
+
+class MeasuredMetric(BaseModel):
+    """Common metric contract carrying explicit availability, unit, denominator, and refs."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    value: float | int | None = None
+    unit: str
+    status: MetricStatus
+    reason: str | None = None
+    opportunities: int | None = Field(default=None, ge=0)
+    observations: int = Field(default=0, ge=0)
+    evidence_refs: list[MetricEvidenceRef] = Field(default_factory=list)
+    method_version: str = "metrics_v2"
+
+    @model_validator(mode="after")
+    def _validate_status_value_consistency(self) -> MeasuredMetric:
+        if self.status == "measured" and self.value is None:
+            raise ValueError("Metric with status='measured' must provide a non-None value")
+        if self.status != "measured" and self.value is not None:
+            raise ValueError("Metric with non-measured status must keep value=None")
+        return self
 
 
 class EvidenceSpan(BaseModel):
@@ -499,53 +540,55 @@ GROQ_PROD_MODELS = {
 
 
 class AgentMetrics(BaseModel):
-    """Quantitative agent performance signals derived locally (Fas 4.1.1).
+    """Quantitative agent performance signals derived locally (Fas 4.1.1 + PR 02 metrics_v2).
 
-    Always cheap/fast to compute. Used for:
-    - Per-call dashboard cards
-    - Agent benchmarking / trends over time (aggregated in insights_aggregator later)
-    - Input features to LLM for nuanced coaching (4.1.2)
-
-    All scores 0-1 unless noted. Evidence is indirect via flags + later LLM spans.
+    Unmeasured or non-applicable metrics MUST remain ``None`` rather than using
+    fabricated fallback numbers such as 0.4 or 0.5.
     """
 
     model_config = ConfigDict(extra="forbid")
 
-    talk_ratio: float = Field(
-        ..., ge=0.0, le=1.0, description="Agent's share of total speaking time in call (0-1)."
+    talk_ratio: float | None = Field(
+        default=None,
+        ge=0.0,
+        le=1.0,
+        description="Agent's share of total speaking time in call (0-1).",
     )
-    talk_listen_ratio: float = Field(
-        ...,
+    talk_listen_ratio: float | None = Field(
+        default=None,
         ge=0.0,
         description="Agent talk time divided by customer talk time (>1 = agent dominates airtime).",
     )
-    question_density: float = Field(
-        0.0, ge=0.0, description="Approx questions asked by agent per agent turn."
+    question_density: float | None = Field(
+        default=None, ge=0.0, description="Questions asked by agent per agent turn."
     )
-    lexical_formality: float = Field(
-        0.5,
+    question_count: int | None = Field(
+        default=None, ge=0, description="Distinct agent question acts across verified agent turns."
+    )
+    lexical_formality: float | None = Field(
+        default=None,
         ge=0.0,
         le=1.0,
         description="Heuristic score for professional Swedish service language (higher = more formal/polite).",
     )
-    sentiment_variance: float = Field(
-        0.0,
+    sentiment_variance: float | None = Field(
+        default=None,
         ge=0.0,
         description="Variance in agent's sentiment tone across their turns (high = inconsistent).",
     )
-    intervention_count: int = Field(
-        0,
+    intervention_count: int | None = Field(
+        default=None,
         ge=0,
-        description="Approx number of times agent 'intervened' (speaker switches into customer flow).",
+        description="Potential disruptive agent interruptions supported by overlap + discourse cue.",
     )
-    empathy_score: float = Field(
-        0.0,
+    empathy_score: float | None = Field(
+        default=None,
         ge=0.0,
         le=1.0,
-        description="Local rule-based empathy signal (0-1). Combined with LLM later.",
+        description="Local rule-based empathy signal (0-1), or None when not_applicable/not_evaluable.",
     )
-    de_escalation_effectiveness: float = Field(
-        0.0,
+    de_escalation_effectiveness: float | None = Field(
+        default=None,
         ge=0.0,
         le=1.0,
         description="Local measure of recovery in customer sentiment after negative moments.",
@@ -554,13 +597,22 @@ class AgentMetrics(BaseModel):
         default_factory=list,
         description="Rule-detected issues e.g. 'missing_greeting', 'no_empathy_on_frustration'.",
     )
-    num_agent_turns: int = Field(0, ge=0)
-    num_customer_turns: int = Field(0, ge=0)
-    total_talk_time_s: float = Field(
-        0.0,
+    num_agent_turns: int = Field(default=0, ge=0)
+    num_customer_turns: int = Field(default=0, ge=0)
+    total_talk_time_s: float | None = Field(
+        default=None,
         ge=0.0,
-        description="Total duration of all segments (agent+customer) as proxy for call length.",
+        description="Total union duration of timed turns (excluding missing timing).",
     )
+    status: MetricStatus = "not_evaluable"
+    status_reason: str | None = None
+    overlap_seconds: float | None = Field(default=None, ge=0.0)
+    positive_pause_count: int | None = Field(default=None, ge=0)
+    overlap_review_needed: bool = False
+    unknown_role_time_ratio: float | None = Field(default=None, ge=0.0, le=1.0)
+    timing_status: Literal["measured", "partial", "missing"] = "missing"
+    metrics_v2: dict[str, MeasuredMetric] = Field(default_factory=dict)
+    method_version: str = "agent_metrics_v2"
 
 
 # =============================================================================
@@ -712,24 +764,27 @@ class CustomerMetrics(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    talk_ratio: float = Field(
-        ..., ge=0.0, le=1.0, description="Customer's share of total speaking time."
+    talk_ratio: float | None = Field(
+        default=None, ge=0.0, le=1.0, description="Customer's share of total speaking time."
     )
-    sentiment_slope: float = Field(
-        0.0,
+    sentiment_slope: float | None = Field(
+        default=None,
         description="Last minus first valid customer polarity (-2 to +2). Requires two observations.",
     )
-    sentiment_observations: int = Field(0, ge=0, description="Valid customer sentiment turns.")
-    frustration_peaks: int = Field(
-        0, ge=0, description="Number of high-negativity spikes detected."
+    sentiment_observations: int = Field(
+        default=0, ge=0, description="Valid customer sentiment turns."
     )
-    question_count: int = Field(0, ge=0)
-    resolution_indicators: float = Field(
-        0.0,
+    frustration_peaks: int = Field(
+        default=0, ge=0, description="Number of high-negativity spikes detected."
+    )
+    question_count: int | None = Field(default=None, ge=0)
+    resolution_indicators: float | None = Field(
+        default=None,
         ge=0.0,
         le=1.0,
         description="Signals of resolution (thanks, 'det var bra', resolved language at end).",
     )
+    metrics_v2: dict[str, MeasuredMetric] = Field(default_factory=dict)
 
 
 class CallAgentPerformance(BaseModel):

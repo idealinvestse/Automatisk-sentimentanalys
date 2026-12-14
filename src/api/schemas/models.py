@@ -731,11 +731,21 @@ class CustomerEffortResult(BaseModel):
 class ActiveListeningResult(BaseModel):
     """Output from the `active_listening` analyzer."""
 
-    listening_score: float = 50.0
+    listening_score: float | None = None
     backchannel_count: int = 0
+    status: str | None = None
+    reason: str | None = None
     speaker_balance: dict[str, float] = Field(default_factory=dict)
     events: list[dict[str, Any]] = Field(default_factory=list)
     tips: list[str] = Field(default_factory=list)
+    overlap_seconds: float | None = None
+    review_overlap: bool | None = None
+    automatic_penalty: bool | None = None
+    positive_pause_count: int | None = None
+    interventions: int | None = None
+    timing_status: str | None = None
+    unknown_role_time_ratio: float | None = None
+    method_version: str | None = None
 
 
 class EmpathySegment(BaseModel):
@@ -825,11 +835,11 @@ class RoleClassifierResult(BaseModel):
     roles: dict[str, str] = Field(default_factory=dict, description="speaker -> agent|customer")
     role_support: dict[str, float] = Field(default_factory=dict)
     role_sources: dict[str, str] = Field(default_factory=dict)
-    talk_ratios: dict[str, float] = Field(default_factory=dict)
-    question_density: dict[str, float] = Field(default_factory=dict)
-    lexical_formality: float = 0.0
-    intervention_count: int = 0
-    sentiment_variance: float = 0.0
+    talk_ratios: dict[str, float | None] = Field(default_factory=dict)
+    question_density: dict[str, float | None] = Field(default_factory=dict)
+    lexical_formality: float | None = None
+    intervention_count: int | None = None
+    sentiment_variance: float | None = None
     num_agent_turns: int = 0
     num_customer_turns: int = 0
 

@@ -218,11 +218,21 @@ export interface CustomerEffortResult {
 }
 
 export interface ActiveListeningResult {
-  listening_score: number;
+  listening_score: number | null;
   backchannel_count: number;
+  status?: string | null;
+  reason?: string | null;
   speaker_balance: Record<string, number>;
   events: Array<Record<string, unknown>>;
   tips: string[];
+  overlap_seconds?: number | null;
+  review_overlap?: boolean | null;
+  automatic_penalty?: boolean | null;
+  positive_pause_count?: number | null;
+  interventions?: number | null;
+  timing_status?: string | null;
+  unknown_role_time_ratio?: number | null;
+  method_version?: string | null;
 }
 
 export interface EmpathySegment {
@@ -298,11 +308,11 @@ export interface RoleClassifierResult {
   roles: Record<string, string>;
   role_support?: Record<string, number>;
   role_sources?: Record<string, string>;
-  talk_ratios: Record<string, number>;
-  question_density: Record<string, number>;
-  lexical_formality: number;
-  intervention_count: number;
-  sentiment_variance: number;
+  talk_ratios: Record<string, number | null>;
+  question_density: Record<string, number | null>;
+  lexical_formality: number | null;
+  intervention_count: number | null;
+  sentiment_variance: number | null;
   num_agent_turns: number;
   num_customer_turns: number;
 }
@@ -393,8 +403,10 @@ export interface AgentPerformanceResponse {
   agent_id: string;
   metrics: {
     call_count?: number;
-    averages?: Record<string, number>;
+    averages?: Record<string, number | null>;
+    observations?: Record<string, number>;
     trend_empathy?: string;
+    method_version?: string;
     /** Count of compliance flags across the agent's calls (aggregate endpoint does not return the flag text itself). */
     total_compliance_flags?: number;
     avg_flags_per_call?: number;

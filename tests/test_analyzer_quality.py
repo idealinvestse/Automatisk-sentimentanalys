@@ -70,8 +70,22 @@ class TestActiveListening:
             _seg("Hej.", "SPEAKER_0", 0),
             _seg("Ja, precis.", "SPEAKER_1", 1.5),
         ]
-        out = ActiveListeningBehaviorAnalyzer().analyze(AnalysisContext(segments=segments))
+        ctx = AnalysisContext(
+            segments=segments,
+            results={"role": {"roles": {"SPEAKER_0": "customer", "SPEAKER_1": "agent"}}},
+        )
+        out = ActiveListeningBehaviorAnalyzer().analyze(ctx)
+        assert out["status"] == "measured"
         assert 0 <= out["listening_score"] <= 100
+        assert out["backchannel_count"] == 1
+
+    def test_unknown_speakers_return_not_evaluable(self) -> None:
+        segments = [_seg("Jag vet inte.", "SPEAKER_0", 0)]
+        out = ActiveListeningBehaviorAnalyzer().analyze(AnalysisContext(segments=segments))
+        assert out["status"] == "not_evaluable"
+        assert out["listening_score"] is None
+        assert out["backchannel_count"] == 0
+        assert out["tips"] == []
 
 
 class TestTrajectory:

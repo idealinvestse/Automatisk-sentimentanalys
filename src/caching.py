@@ -42,7 +42,7 @@ from typing import Any, cast
 logger = logging.getLogger(__name__)
 
 AGGREGATE_CACHE_VERSION = "v2"
-DEFAULT_AGENT_METHOD_VERSION = "agent_agg_v1"
+DEFAULT_AGENT_METHOD_VERSION = "agent_agg_v2"
 DEFAULT_HOT_TOPICS_METHOD_VERSION = "hot_topics_v1"
 _TRANSIENT_REPORT_KEYS = frozenset({"processing_time_s", "computed_at", "_cache_key"})
 

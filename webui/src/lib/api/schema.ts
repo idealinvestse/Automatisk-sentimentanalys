@@ -810,16 +810,17 @@ export interface components {
          * @description Output from the `active_listening` analyzer.
          */
         ActiveListeningResult: {
-            /**
-             * Listening Score
-             * @default 50
-             */
-            listening_score: number;
+            /** Listening Score */
+            listening_score?: number | null;
             /**
              * Backchannel Count
              * @default 0
              */
             backchannel_count: number;
+            /** Status */
+            status?: string | null;
+            /** Reason */
+            reason?: string | null;
             /** Speaker Balance */
             speaker_balance?: {
                 [key: string]: number;
@@ -830,6 +831,22 @@ export interface components {
             }[];
             /** Tips */
             tips?: string[];
+            /** Overlap Seconds */
+            overlap_seconds?: number | null;
+            /** Review Overlap */
+            review_overlap?: boolean | null;
+            /** Automatic Penalty */
+            automatic_penalty?: boolean | null;
+            /** Positive Pause Count */
+            positive_pause_count?: number | null;
+            /** Interventions */
+            interventions?: number | null;
+            /** Timing Status */
+            timing_status?: string | null;
+            /** Unknown Role Time Ratio */
+            unknown_role_time_ratio?: number | null;
+            /** Method Version */
+            method_version?: string | null;
         };
         /**
          * AgentPerformanceRequest
@@ -2697,27 +2714,18 @@ export interface components {
             };
             /** Talk Ratios */
             talk_ratios?: {
-                [key: string]: number;
+                [key: string]: number | null;
             };
             /** Question Density */
             question_density?: {
-                [key: string]: number;
+                [key: string]: number | null;
             };
-            /**
-             * Lexical Formality
-             * @default 0
-             */
-            lexical_formality: number;
-            /**
-             * Intervention Count
-             * @default 0
-             */
-            intervention_count: number;
-            /**
-             * Sentiment Variance
-             * @default 0
-             */
-            sentiment_variance: number;
+            /** Lexical Formality */
+            lexical_formality?: number | null;
+            /** Intervention Count */
+            intervention_count?: number | null;
+            /** Sentiment Variance */
+            sentiment_variance?: number | null;
             /**
              * Num Agent Turns
              * @default 0

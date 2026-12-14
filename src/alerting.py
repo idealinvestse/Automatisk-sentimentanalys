@@ -232,6 +232,8 @@ def _compare(left: Any, op: str, right: Any) -> bool:
         left_cmp = str(left).lower() if isinstance(left, str) else left
         right_cmp = [str(v).lower() if isinstance(v, str) else v for v in right]
         return left_cmp in right_cmp
+    if op in {"<", ">", "<=", ">="} and (left is None or right is None):
+        return False
     left, right = _coerce_for_compare(left, right)
     if op == "==":
         return bool(left == right)
@@ -504,9 +506,18 @@ def run_alerts_on_results(
     if isinstance(role_res, dict) and "num_agent_turns" in role_res:
         has_identified_agent = int(role_res.get("num_agent_turns") or 0) > 0
     ap = results.get("agent_performance", {}).get("agent", {})
-    if ap and has_identified_agent:
-        signals["agent_empathy"] = ap.get("empathy_score", 0.5)
-        signals["talk_listen_ratio"] = ap.get("talk_listen_ratio", 1.0)
+    ap_has_agent = (
+        isinstance(ap, dict)
+        and ap.get("status") != "not_evaluable"
+        and int(ap.get("num_agent_turns", 1) or 0) > 0
+    )
+    if ap and has_identified_agent and ap_has_agent:
+        emp_val = ap.get("empathy_score")
+        if isinstance(emp_val, int | float) and not isinstance(emp_val, bool):
+            signals["agent_empathy"] = float(emp_val)
+        tl_val = ap.get("talk_listen_ratio")
+        if isinstance(tl_val, int | float) and not isinstance(tl_val, bool):
+            signals["talk_listen_ratio"] = float(tl_val)
     # From qa (never alert from not_evaluable QA)
     qa = results.get("qa") or results.get("compliance_qa") or {}
     if qa:

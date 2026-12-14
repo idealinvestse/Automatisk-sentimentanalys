@@ -583,10 +583,14 @@ def register_audio_commands(app: typer.Typer) -> None:
                 ap = res.get("agent_performance") or {}
                 if ap and isinstance(ap, dict):
                     a = ap.get("agent", {}) or {}
+                    emp_v = a.get("empathy_score")
+                    talk_v = a.get("talk_ratio")
+                    emp_txt = f"{emp_v:.2f}" if isinstance(emp_v, int | float) else "n/a"
+                    talk_txt = f"{talk_v:.2f}" if isinstance(talk_v, int | float) else "n/a"
                     console.print(
                         f"[bold green]Agent Performance (Fas4):[/bold green] "
-                        f"empathy={a.get('empathy_score', 0):.2f} "
-                        f"talk_ratio={a.get('talk_ratio', 0):.2f} "
+                        f"empathy={emp_txt} "
+                        f"talk_ratio={talk_txt} "
                         f"flags={a.get('compliance_flags', [])}"
                     )
                     hints = ap.get("local_coaching_hints", []) or []

@@ -201,7 +201,7 @@ class TestCallAnalysisPipeline:
             {
                 "start": 4,
                 "end": 9,
-                "text": "Jag förstår att det är frustrerande. Jag ska kolla direkt.",
+                "text": "Hej och välkommen! Jag förstår att det är frustrerande. Jag ska kolla direkt.",
                 "speaker": "SPEAKER_1",
             },
             {"start": 9, "end": 12, "text": "Tack, det låter bra.", "speaker": "SPEAKER_0"},
@@ -259,13 +259,21 @@ class TestCallAnalysisPipeline:
             {"start": 10, "end": 13, "text": "Kan du kolla ordernumret?", "speaker": "SPEAKER_1"},
             {"start": 13, "end": 16, "text": "Ja tack, nu blev det rätt.", "speaker": "SPEAKER_0"},
         ]
+        sentiments = [
+            {"label": "neutral", "score": 0.9},
+            {"label": "negativ", "score": 0.9},
+            {"label": "neutral", "score": 0.9},
+            {"label": "neutral", "score": 0.9},
+            {"label": "positiv", "score": 0.9},
+        ]
         perf = compute_call_agent_performance(
-            segments, role_map={"SPEAKER_0": "customer", "SPEAKER_1": "agent"}
+            segments,
+            role_map={"SPEAKER_0": "customer", "SPEAKER_1": "agent"},
+            sentiment_results=sentiments,
         )
         assert perf is not None
-        assert (
-            perf.agent.empathy_score >= 0.4
-        )  # detected "beklagar", "förstår", greeting present so no flag
+        assert perf.agent.status == "measured"
+        assert perf.agent.empathy_score == 1.0  # detected "beklagar", "förstår" after negative turn
         assert isinstance(perf.local_coaching_hints, list)
         # customer_metrics present
         assert perf.customer.talk_ratio >= 0.0

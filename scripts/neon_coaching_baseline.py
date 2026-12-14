@@ -57,6 +57,34 @@ def _convert_turns(case_input: dict[str, Any]) -> tuple[list[dict[str, Any]], di
             seg["start"] = float(raw_times[idx][0])
             seg["end"] = float(raw_times[idx][1])
         segments.append(seg)
+    raw_words = case_input.get("words")
+    if isinstance(raw_words, list) and segments:
+        parsed_words = [
+            {
+                "word": str(word_entry[0]),
+                "speaker": _CODE_TO_SPEAKER.get(str(word_entry[1]), "UNKNOWN"),
+                "start": float(word_entry[2]),
+                "end": float(word_entry[3]),
+                "prob": 1.0,
+            }
+            for word_entry in raw_words
+        ]
+        if len(segments) == 1:
+            segments[0]["words"] = parsed_words
+        else:
+            for pw in parsed_words:
+                attached = False
+                for seg in segments:
+                    if (
+                        "start" in seg
+                        and "end" in seg
+                        and seg["start"] <= pw["start"] <= seg["end"]
+                    ):
+                        seg.setdefault("words", []).append(pw)
+                        attached = True
+                        break
+                if not attached:
+                    segments[0].setdefault("words", []).append(pw)
     return segments, {"agent": "agent", "customer": "customer"}
 
 
@@ -181,18 +209,22 @@ def _evaluate_dialogue_or_llm_case(case: dict[str, Any], *, group: str) -> dict[
     qa = score_call_with_default_scorecard(segments, role_map=role_map, use_llm=False)
 
     seg_objs = [Segment.from_dict(s) for s in segments]
-    listening = ActiveListeningBehaviorAnalyzer().analyze(AnalysisContext(segments=seg_objs))
+    listening = ActiveListeningBehaviorAnalyzer().analyze(
+        AnalysisContext(segments=seg_objs, results={"role": {"roles": role_map}})
+    )
 
-    criteria_status = {
-        cr["id"]: cr.get("status")
+    criteria_map = {
+        cr["id"]: cr
         for cr in (qa.get("criteria_results") or [])
         if isinstance(cr, dict) and cr.get("id")
     }
+    criteria_status = {cid: cr.get("status") for cid, cr in criteria_map.items()}
 
     expect = case["expect"]
     gaps: list[str] = []
     case_id = str(case["id"])
-    agent_questions = round(perf.agent.question_density * max(1, perf.agent.num_agent_turns))
+    agent_questions = perf.agent.question_count
+    emp_metric = perf.agent.metrics_v2.get("empathy")
 
     if case_id == "K01":
         if criteria_status.get("closing") != "failed":
@@ -202,7 +234,7 @@ def _evaluate_dialogue_or_llm_case(case: dict[str, Any], *, group: str) -> dict[
     elif case_id == "K02":
         if criteria_status.get("closing") != "passed":
             gaps.append("closing_false_negative")
-        if criteria_status.get("empathy") != "not_evaluable":
+        if emp_metric is None or emp_metric.status != expect["empathy"]:
             gaps.append("empathy_applicability_not_distinguished")
         gaps.append("structured_resolution_status_not_implemented_yet")
     elif case_id == "K03":
@@ -216,22 +248,51 @@ def _evaluate_dialogue_or_llm_case(case: dict[str, Any], *, group: str) -> dict[
             gaps.append("listening_score_not_null_when_no_agent_turns")
         if listening.get("tips"):
             gaps.append("agent_tips_emitted_when_no_agent_turns")
-    elif case_id in {"K05", "K06"}:
-        gaps.append("interval_overlap_separation_not_implemented_yet")
+    elif case_id == "K05":
+        if perf.agent.overlap_seconds != float(expect["overlap_s"]):
+            gaps.append("unexpected_overlap_seconds")
+        if perf.agent.intervention_count != expect["interventions"]:
+            gaps.append("normal_pause_counted_as_intervention")
+    elif case_id == "K06":
+        if perf.agent.overlap_seconds != float(expect["overlap_s"]):
+            gaps.append("overlap_seconds_mismatch")
+        if perf.agent.overlap_review_needed is not expect["review_overlap"]:
+            gaps.append("overlap_review_not_flagged")
+        overlap_penalty_flags = [
+            f for f in perf.agent.compliance_flags if "overlap" in f or "interrupt" in f
+        ]
+        if overlap_penalty_flags or listening.get("automatic_penalty"):
+            gaps.append("automatic_penalty_emitted_for_overlap")
     elif case_id == "K07":
         if agent_questions != expect["agent_questions"]:
             gaps.append(
                 f"question_overcount_expected_{expect['agent_questions']}_got_{agent_questions}"
             )
     elif case_id == "K08":
-        if perf.agent.num_agent_turns == 0 and perf.agent.empathy_score is not None:
+        if (
+            perf.agent.talk_ratio is not None
+            or perf.agent.empathy_score is not None
+            or perf.agent.de_escalation_effectiveness is not None
+            or perf.agent.status != expect["agent_status"]
+            or perf.agent.compliance_flags
+        ):
             gaps.append("fabricated_fallback_scores_for_unknown_agent")
     elif case_id in {"K11", "K14", "K17"}:
         gaps.append("llm_evidence_and_coaching_v2_not_implemented_yet")
     elif case_id in {"K12", "K13", "K16"}:
         gaps.append("sequence_aware_resolution_and_ending_status_not_implemented_yet")
     elif case_id == "K15":
-        gaps.append("word_level_agent_evidence_filter_not_implemented_yet")
+        qa_emp = criteria_map.get("empathy") or {}
+        qa_spans = qa_emp.get("evidence_spans") or []
+        excluded = str(expect["agent_quote_excludes"]).lower()
+        leaked_span = any(
+            isinstance(sp, dict)
+            and sp.get("speaker_role") == "agent"
+            and excluded in str(sp.get("text") or "").lower()
+            for sp in qa_spans
+        )
+        if perf.agent.empathy_score is not None or qa_emp.get("passed") is True or leaked_span:
+            gaps.append("word_level_agent_evidence_filter_failed")
     elif case_id in {"K19", "K20", "K21", "K22"}:
         gaps.append("phase2_new_feature_not_implemented_yet")
 

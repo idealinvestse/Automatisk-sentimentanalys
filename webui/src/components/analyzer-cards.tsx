@@ -496,8 +496,16 @@ export function ActiveListeningCard({ listening }: { listening: ActiveListeningR
         <div className="grid grid-cols-2 gap-3">
           <div className="flex flex-col gap-1">
             <span className="text-xs text-muted-foreground">Lyssnarpoäng</span>
-            <span className={`text-2xl font-semibold ${scoreColor(listening.listening_score)}`}>
-              {Math.round(listening.listening_score)}/100
+            <span
+              className={`text-2xl font-semibold ${
+                typeof listening.listening_score === "number"
+                  ? scoreColor(listening.listening_score)
+                  : "text-muted-foreground"
+              }`}
+            >
+              {typeof listening.listening_score === "number"
+                ? `${Math.round(listening.listening_score)}/100`
+                : "Ej bedömbart"}
             </span>
           </div>
           <div className="flex flex-col gap-1">
@@ -801,11 +809,19 @@ export function RoleMetricsCard({ role }: { role: RoleClassifierResult | null })
             <>
               <div className="flex flex-col gap-1">
                 <span className="text-xs text-muted-foreground">Agent talandel</span>
-                <span className="text-sm font-medium">{(role.talk_ratios.agent ?? 0).toFixed(0)}%</span>
+                <span className="text-sm font-medium">
+                  {typeof role.talk_ratios.agent === "number"
+                    ? `${(role.talk_ratios.agent <= 1 ? role.talk_ratios.agent * 100 : role.talk_ratios.agent).toFixed(0)}%`
+                    : "Ej bedömbart"}
+                </span>
               </div>
               <div className="flex flex-col gap-1">
                 <span className="text-xs text-muted-foreground">Kund talandel</span>
-                <span className="text-sm font-medium">{(role.talk_ratios.customer ?? 0).toFixed(0)}%</span>
+                <span className="text-sm font-medium">
+                  {typeof role.talk_ratios.customer === "number"
+                    ? `${(role.talk_ratios.customer <= 1 ? role.talk_ratios.customer * 100 : role.talk_ratios.customer).toFixed(0)}%`
+                    : "Ej bedömbart"}
+                </span>
               </div>
             </>
           )}
@@ -814,15 +830,25 @@ export function RoleMetricsCard({ role }: { role: RoleClassifierResult | null })
         <div className="grid grid-cols-3 gap-3">
           <div className="flex flex-col gap-1">
             <span className="text-xs text-muted-foreground">Frågetäthet (agent)</span>
-            <span className="text-sm font-medium">{role.question_density?.agent?.toFixed(2) ?? "0"}</span>
+            <span className="text-sm font-medium">
+              {typeof role.question_density?.agent === "number"
+                ? role.question_density.agent.toFixed(2)
+                : "Ej bedömbart"}
+            </span>
           </div>
           <div className="flex flex-col gap-1">
             <span className="text-xs text-muted-foreground">Interventioner</span>
-            <span className="text-sm font-medium">{role.intervention_count}</span>
+            <span className="text-sm font-medium">
+              {typeof role.intervention_count === "number" ? role.intervention_count : "Ej bedömbart"}
+            </span>
           </div>
           <div className="flex flex-col gap-1">
             <span className="text-xs text-muted-foreground">Formalitet</span>
-            <span className="text-sm font-medium">{role.lexical_formality.toFixed(2)}</span>
+            <span className="text-sm font-medium">
+              {typeof role.lexical_formality === "number"
+                ? role.lexical_formality.toFixed(2)
+                : "Ej bedömbart"}
+            </span>
           </div>
         </div>
 

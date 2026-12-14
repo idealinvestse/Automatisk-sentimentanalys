@@ -107,7 +107,8 @@ def test_neutral_confidence_and_model_failure_do_not_imply_recovery() -> None:
     assert metrics.customer.sentiment_observations == 2
     assert metrics.customer.sentiment_slope == pytest.approx(0.8)
     empathy = compute_empathy_and_deescalation(list(segments), sentiment_results=scores)
-    assert empathy["de_escalation_effectiveness"] == 0.5
+    assert empathy["de_escalation_effectiveness"] is None
+    assert empathy["de_escalation_status"] == "not_evaluable"
 
 
 def _predictions(ctx: AnalysisContext) -> list[dict[str, Any]]:

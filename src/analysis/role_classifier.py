@@ -32,11 +32,11 @@ logger = logging.getLogger(__name__)
 # Delegate to shared pure heuristics in agent_performance (single source of truth for 4.1.1 features).
 # This eliminates duplication while keeping role_classifier lightweight and early in the analyzer graph.
 # Role still owns the basic speaker->role heuristic.
-compute_talk_ratios: Callable[..., dict[str, float]] | None
-compute_question_density: Callable[..., dict[str, float]] | None
-compute_lexical_formality: Callable[..., float] | None
-compute_sentiment_variance: Callable[..., float] | None
-compute_intervention_count: Callable[..., int] | None
+compute_talk_ratios: Callable[..., dict[str, Any]] | None
+compute_question_density: Callable[..., dict[str, Any]] | None
+compute_lexical_formality: Callable[..., float | None] | None
+compute_sentiment_variance: Callable[..., float | None] | None
+compute_intervention_count: Callable[..., int | None] | None
 try:
     from ..agent_performance import (
         compute_intervention_count,
@@ -193,37 +193,31 @@ class RoleAnalyzer(Analyzer):
         # Use the full compute_* when available (they handle dict/Segment, role_map etc.)
         if compute_talk_ratios is not None:
             ratios = compute_talk_ratios(segments, roles)
-            a_talk = ratios.get("agent_talk_ratio", 0.5)
-            c_talk = ratios.get("customer_talk_ratio", 0.5)
-            talk_listen = ratios.get("talk_listen_ratio", 1.0)
+            a_talk = ratios.get("agent_talk_ratio")
+            c_talk = ratios.get("customer_talk_ratio")
+            talk_listen = ratios.get("talk_listen_ratio")
         else:
-            a_talk = c_talk = 0.5
-            talk_listen = 1.0
+            a_talk = c_talk = None
+            talk_listen = None
 
         if compute_question_density is not None:
             qd = compute_question_density(segments, roles)
-            qdens_a = qd.get("agent_question_density", 0.0)
-            qdens_c = qd.get("customer_question_density", 0.0)
-            a_turns = qd.get("num_agent_turns", 0)
-            c_turns = qd.get("num_customer_turns", 0)
+            qdens_a = qd.get("agent_question_density")
+            qdens_c = qd.get("customer_question_density")
+            a_turns = int(qd.get("num_agent_turns") or 0)
+            c_turns = int(qd.get("num_customer_turns") or 0)
         else:
-            qdens_a = qdens_c = 0.0
+            qdens_a = qdens_c = None
             a_turns = c_turns = 0
 
         form_score = (
-            compute_lexical_formality(segments, roles)
-            if compute_lexical_formality is not None
-            else 0.5
+            compute_lexical_formality(segments, roles) if compute_lexical_formality else None
         )
 
-        inter = (
-            compute_intervention_count(segments, roles)
-            if compute_intervention_count is not None
-            else 0
-        )
+        inter = compute_intervention_count(segments, roles) if compute_intervention_count else None
 
         # sentiment_variance (needs prior sentiment results)
-        var = 0.0
+        var = None
         sent = ctx.results.get("sentiment") if hasattr(ctx, "results") else None
         if compute_sentiment_variance is not None and sent and len(sent) == len(segments):
             var = compute_sentiment_variance(segments, roles, sent)
