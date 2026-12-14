@@ -1455,6 +1455,183 @@ export class ApiClient {
   ) {
     return this.post<T>("/edge/analyze-segments", { segments, profile }, 60_000);
   }
+
+  /** PR 09: Fetch versioned call assessment + separate coach review overlay. */
+  getCallAssessment(callId: string) {
+    return this.get<CallAssessmentPayload>(`/calls/${encodeURIComponent(callId)}/assessment`);
+  }
+
+  /** PR 09: Submit a human coach review overlay with Idempotency-Key + expected_revision. */
+  postAssessmentReview(
+    assessmentId: string,
+    body: {
+      expected_revision: number;
+      target_type: "criterion" | "critical_obligation" | "overall";
+      target_id: string;
+      action: "accept" | "modify" | "reject";
+      new_decision: string;
+      reason: string;
+      reviewer_id?: string;
+      evidence_refs?: Array<Record<string, unknown>>;
+    },
+    idempotencyKey: string,
+  ) {
+    return this.request<Record<string, unknown>>(
+      `/assessments/${encodeURIComponent(assessmentId)}/reviews`,
+      {
+        method: "POST",
+        body: JSON.stringify(body),
+        headers: { "Idempotency-Key": idempotencyKey },
+      },
+    );
+  }
+
+  /** PR 09: List longitudinal coaching development plans. */
+  listCoachingPlans(agentId?: string) {
+    return this.get<{ plans: CoachingPlanRecord[]; count: number }>(
+      "/coaching/plans",
+      agentId ? { agent_id: agentId } : undefined,
+    );
+  }
+
+  /** PR 09: Create a coaching development plan with explicit selection rules. */
+  createCoachingPlan(
+    body: Record<string, unknown>,
+    idempotencyKey: string,
+  ) {
+    return this.request<CoachingPlanMutationResponse>("/coaching/plans", {
+      method: "POST",
+      body: JSON.stringify(body),
+      headers: { "Idempotency-Key": idempotencyKey },
+    });
+  }
+
+  /** PR 09: Record a completed coaching session and lock baseline_snapshot. */
+  recordCoachingSession(
+    planId: string,
+    body: Record<string, unknown>,
+    idempotencyKey: string,
+  ) {
+    return this.request<CoachingPlanMutationResponse>(
+      `/coaching/plans/${encodeURIComponent(planId)}/sessions`,
+      {
+        method: "POST",
+        body: JSON.stringify(body),
+        headers: { "Idempotency-Key": idempotencyKey },
+      },
+    );
+  }
+
+  /** PR 09: Fetch before/after progress, exclusions, staleness, and example links. */
+  getCoachingPlanProgress(planId: string) {
+    return this.get<CoachingPlanProgressResponsePayload>(
+      `/coaching/plans/${encodeURIComponent(planId)}/progress`,
+    );
+  }
+
+  /** PR 09: Review a coaching plan (`continue`, `modify`, `close`). */
+  reviewCoachingPlan(
+    planId: string,
+    body: Record<string, unknown>,
+    idempotencyKey: string,
+  ) {
+    return this.request<CoachingPlanMutationResponse>(
+      `/coaching/plans/${encodeURIComponent(planId)}/reviews`,
+      {
+        method: "POST",
+        body: JSON.stringify(body),
+        headers: { "Idempotency-Key": idempotencyKey },
+      },
+    );
+  }
+}
+
+export interface CallAssessmentPayload {
+  call_id: string;
+  call_revision: number;
+  source: Record<string, unknown>;
+  coverage?: number | null;
+  status: string;
+  critical_status: string;
+  approval_blocked: boolean;
+  approval_block_reasons: string[];
+  evidence_refs: Array<Record<string, unknown>>;
+  current_revision: Record<string, unknown>;
+  revisions: Array<Record<string, unknown>>;
+  active_reviews: Array<Record<string, unknown>>;
+  stale_reviews: Array<Record<string, unknown>>;
+  has_stale_reviews: boolean;
+  effective_decisions: Record<string, Record<string, unknown>>;
+}
+
+export interface CoachingPlanExampleRef {
+  call_id: string;
+  occurred_at: string;
+  turn_id?: string | null;
+  passed: boolean;
+  label: string;
+}
+
+export interface CoachingPlanProgress {
+  plan_id: string;
+  agent_id: string;
+  behavior: string;
+  metric_version: string;
+  target_rate: number;
+  min_calls: number;
+  before_start: string;
+  before_end: string;
+  after_start: string;
+  before_numerator: number;
+  before_denominator: number;
+  before_rate: number | null;
+  after_numerator: number;
+  after_denominator: number;
+  after_rate: number | null;
+  delta_pp: number | null;
+  status: "too_early_to_assess" | "in_progress" | "target_reached";
+  status_label: string;
+  baseline_locked: boolean;
+  comparison_stale: boolean;
+  stale_reasons: string[];
+  calculation_revision: number;
+  cohort_digest: string;
+  before_call_ids: string[];
+  after_call_ids: string[];
+  exclusions: Array<{ call_id: string; reason: string }>;
+  positive_examples: CoachingPlanExampleRef[];
+  development_examples: CoachingPlanExampleRef[];
+  causation_disclaimer: string;
+}
+
+export interface CoachingPlanRecord {
+  plan_id: string;
+  revision: number;
+  agent_id: string;
+  behavior: string;
+  status: string;
+  target_rate: number;
+  metric_version: string;
+  baseline_start: string;
+  baseline_end: string;
+  follow_up_date: string;
+  exercise: string;
+  selection_rules: Record<string, unknown>;
+  baseline_snapshot?: Record<string, unknown> | null;
+  comparison_stale?: boolean;
+  stale_reasons?: string[];
+  sessions: Array<Record<string, unknown>>;
+  reviews: Array<Record<string, unknown>>;
+}
+
+export interface CoachingPlanMutationResponse {
+  plan: CoachingPlanRecord;
+  idempotent_replay: boolean;
+}
+
+export interface CoachingPlanProgressResponsePayload {
+  plan: CoachingPlanRecord;
+  progress: CoachingPlanProgress;
 }
 
 export const apiClient = new ApiClient({

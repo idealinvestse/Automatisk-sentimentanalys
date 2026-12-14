@@ -60,6 +60,8 @@ def _sample_path(path: str) -> str:
     return (
         path.replace("{job_id}", "missing-job")
         .replace("{call_id}", "missing-call")
+        .replace("{assessment_id}", "missing-assessment")
+        .replace("{plan_id}", "missing-plan")
         .replace("{agent_id}", "Agent-1")
         .replace("{perspective_id}", "cost_saver")
     )

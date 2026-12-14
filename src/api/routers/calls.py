@@ -11,6 +11,7 @@ from ...core.call_identity import collect_record_agent_ids
 from ..call_persistence import get_call_store, invalidate_agent_caches
 from ..call_store import CallStore, RevisionConflictError, new_call_id
 from ..schemas import CallAssignmentRequest
+from .coaching import get_coaching_store
 
 router = APIRouter(prefix="/calls", tags=["Calls"])
 
@@ -178,5 +179,6 @@ async def delete_call(call_id: str, request: Request) -> dict[str, Any]:
     if manager is not None:
         manager.delete_by_call_id(call_id)
     store.delete(call_id)
+    get_coaching_store(request).purge_call_references(call_id)
     invalidate_agent_caches(getattr(request.app.state, "cache", None), affected)
     return {"id": call_id, "deleted": True}

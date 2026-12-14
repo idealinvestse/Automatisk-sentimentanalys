@@ -22,6 +22,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from ..alerting import AlertEngine
 from ..alerting_state import AlertingStateManager
 from ..caching import AggregateCache
+from ..core.coaching_store import SQLiteCoachingStore
 from ..core.errors import (
     ASR_EMPTY_TRANSCRIPT,
     AnalysisError,
@@ -60,6 +61,7 @@ from .middleware_rate_limit import RateLimitMiddleware
 from .routers import (
     alerting,
     calls,
+    coaching,
     conversation,
     edge,
     health,
@@ -111,6 +113,8 @@ def _init_app_state(application: FastAPI) -> None:
         )
     if not hasattr(application.state, "call_store"):
         application.state.call_store = CallStore(settings.state_dir)
+    if not hasattr(application.state, "coaching_store"):
+        application.state.coaching_store = SQLiteCoachingStore(settings.state_dir)
     if not hasattr(application.state, "analysis_jobs"):
         application.state.analysis_jobs = AnalysisJobManager(settings.state_dir)
 
@@ -181,6 +185,7 @@ async def lifespan(app: FastAPI):  # type: ignore[type-arg]
     )
     app.state.ws_tickets = TicketStore(redis_client=app.state.cache.redis_client)
     app.state.call_store = CallStore(settings.state_dir)
+    app.state.coaching_store = SQLiteCoachingStore(settings.state_dir)
     app.state.analysis_jobs = AnalysisJobManager(settings.state_dir)
     init_app_info(version=get_package_version())
 
@@ -218,6 +223,8 @@ async def lifespan(app: FastAPI):  # type: ignore[type-arg]
     )
     yield
     app.state.analysis_jobs.shutdown()
+    if hasattr(app.state, "coaching_store"):
+        app.state.coaching_store.close()
     await hub.stop_redis_listener()
     reporter.phase("api", "shutdown", "Swedish Sentiment API shutting down")
     logger.info("Swedish Sentiment API shutting down")
@@ -379,6 +386,7 @@ def create_app() -> FastAPI:
     app.include_router(conversation.router, dependencies=_auth)
     app.include_router(pipeline.router, dependencies=_auth)
     app.include_router(calls.router, dependencies=_auth)
+    app.include_router(coaching.router, dependencies=_auth)
     app.include_router(llm_profiles.router, dependencies=_auth)
     app.include_router(scan.router, dependencies=_auth)
     app.include_router(ws_transcription.router)

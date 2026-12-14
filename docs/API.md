@@ -401,6 +401,8 @@ Note: With the opt-in profile `coaching_support_v2` (or explicit `selected_analy
 
 Note (PR 08): Opt-in `coaching_support_v2` also activates `configs/qa_scorecards/coaching_support_v2.yaml` (`POST /analyze_pipeline` & `POST /qa/score`), exposing 9 single-owner dimensions (`weighted total = 100`), `coverage` (returning `null` on zero applicable denominator), `partial_qa_score` when below `min_coverage_threshold` (`0.80`), separate `critical_obligations` / `critical_status` / `approval_blocked` blocking passes on missing evidence or violations, explicit `crm_documentation_verified = false` / `promises_kept_verified = false` / `actual_fcr_verified = false`, and immutable `AssessmentRevision` + separate `CoachReviewEvent` overlay storage in `CallStore`.
 
+Note (PR 09): Longitudinal coaching endpoints (`GET /calls/{call_id}/assessment`, `POST /assessments/{assessment_id}/reviews`, `GET/POST /coaching/plans`, `POST /coaching/plans/{plan_id}/sessions`, `GET /coaching/plans/{plan_id}/progress`, `POST /coaching/plans/{plan_id}/reviews`) enforce API auth, `Idempotency-Key` headers (returning 409 on mismatched reuse), optimistic `expected_revision` locking, chronology checks (422), explicit exclusion reasons, min-call thresholds (`too_early_to_assess`), reference-only examples, and transactional SQLite tombstones + deletion cascade (`docs/ADR_001_COACHING_STORAGE.md`).
+
 ---
 
 ### Alerts

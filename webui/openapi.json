@@ -1724,6 +1724,414 @@
         }
       }
     },
+    "/calls/{call_id}/assessment": {
+      "get": {
+        "tags": [
+          "Coaching"
+        ],
+        "summary": "Get Call Assessment",
+        "description": "Return versioned QA assessment, evidence anchors, and review overlay state.",
+        "operationId": "get_call_assessment_calls__call_id__assessment_get",
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "call_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Call Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CallAssessmentResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/assessments/{assessment_id}/reviews": {
+      "post": {
+        "tags": [
+          "Coaching"
+        ],
+        "summary": "Create Assessment Review",
+        "description": "Accept, modify, or reject an assessment decision with idempotency & revision check.",
+        "operationId": "create_assessment_review_assessments__assessment_id__reviews_post",
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "assessment_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Assessment Id"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AssessmentReviewRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssessmentReviewResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/coaching/plans": {
+      "get": {
+        "tags": [
+          "Coaching"
+        ],
+        "summary": "List Coaching Plans",
+        "description": "List persisted coaching development plans.",
+        "operationId": "list_coaching_plans_coaching_plans_get",
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "agent_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Agent Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CoachingPlanListResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Coaching"
+        ],
+        "summary": "Create Coaching Plan",
+        "description": "Create a coaching development plan with explicit selection rules and chronology.",
+        "operationId": "create_coaching_plan_coaching_plans_post",
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateCoachingPlanInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CoachingPlanResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/coaching/plans/{plan_id}/sessions": {
+      "post": {
+        "tags": [
+          "Coaching"
+        ],
+        "summary": "Create Coaching Session",
+        "description": "Record a coaching session and lock baseline_snapshot on the first session.",
+        "operationId": "create_coaching_session_coaching_plans__plan_id__sessions_post",
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "plan_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Plan Id"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateCoachingSessionInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CoachingPlanResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/coaching/plans/{plan_id}/progress": {
+      "get": {
+        "tags": [
+          "Coaching"
+        ],
+        "summary": "Get Coaching Plan Progress",
+        "description": "Compute before/after coaching progress, exclusions, staleness, and example links.",
+        "operationId": "get_coaching_plan_progress_coaching_plans__plan_id__progress_get",
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "plan_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Plan Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CoachingPlanProgressResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/coaching/plans/{plan_id}/reviews": {
+      "post": {
+        "tags": [
+          "Coaching"
+        ],
+        "summary": "Review Coaching Plan",
+        "description": "Record a follow-up plan review decision (`continue` | `modify` | `close`).",
+        "operationId": "review_coaching_plan_coaching_plans__plan_id__reviews_post",
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "plan_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Plan Id"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateCoachingPlanReviewInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CoachingPlanResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/llm/analysis-profiles": {
       "get": {
         "tags": [
@@ -3969,6 +4377,106 @@
         "title": "AspectItem",
         "description": "One aspect-based sentiment item from the `aspect` analyzer or claim chart."
       },
+      "AssessmentReviewRequest": {
+        "properties": {
+          "expected_revision": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Expected Revision"
+          },
+          "target_type": {
+            "type": "string",
+            "enum": [
+              "criterion",
+              "critical_obligation",
+              "overall"
+            ],
+            "title": "Target Type"
+          },
+          "target_id": {
+            "type": "string",
+            "title": "Target Id"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "accept",
+              "modify",
+              "reject"
+            ],
+            "title": "Action"
+          },
+          "new_decision": {
+            "type": "string",
+            "title": "New Decision"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          },
+          "reviewer_id": {
+            "type": "string",
+            "title": "Reviewer Id",
+            "default": "coach"
+          },
+          "evidence_refs": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Evidence Refs"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "expected_revision",
+          "target_type",
+          "target_id",
+          "action",
+          "new_decision",
+          "reason"
+        ],
+        "title": "AssessmentReviewRequest",
+        "description": "Request body for `POST /assessments/{assessment_id}/reviews`."
+      },
+      "AssessmentReviewResponse": {
+        "properties": {
+          "call_id": {
+            "type": "string",
+            "title": "Call Id"
+          },
+          "call_revision": {
+            "type": "integer",
+            "title": "Call Revision"
+          },
+          "review": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Review"
+          },
+          "assessment_state": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Assessment State"
+          },
+          "idempotent_replay": {
+            "type": "boolean",
+            "title": "Idempotent Replay",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "call_id",
+          "call_revision",
+          "review",
+          "assessment_state"
+        ],
+        "title": "AssessmentReviewResponse",
+        "description": "Response from `POST /assessments/{assessment_id}/reviews`."
+      },
       "BatchAnalyzeConversationItem": {
         "properties": {
           "file": {
@@ -4581,6 +5089,119 @@
         ],
         "title": "Body_upload_audio_file_upload_post"
       },
+      "CallAssessmentResponse": {
+        "properties": {
+          "call_id": {
+            "type": "string",
+            "title": "Call Id"
+          },
+          "call_revision": {
+            "type": "integer",
+            "title": "Call Revision"
+          },
+          "source": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Source"
+          },
+          "coverage": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Coverage"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "critical_status": {
+            "type": "string",
+            "title": "Critical Status"
+          },
+          "approval_blocked": {
+            "type": "boolean",
+            "title": "Approval Blocked",
+            "default": false
+          },
+          "approval_block_reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Approval Block Reasons"
+          },
+          "evidence_refs": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Evidence Refs"
+          },
+          "current_revision": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Current Revision"
+          },
+          "revisions": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Revisions"
+          },
+          "active_reviews": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Active Reviews"
+          },
+          "stale_reviews": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Stale Reviews"
+          },
+          "has_stale_reviews": {
+            "type": "boolean",
+            "title": "Has Stale Reviews"
+          },
+          "effective_decisions": {
+            "additionalProperties": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "object",
+            "title": "Effective Decisions"
+          }
+        },
+        "type": "object",
+        "required": [
+          "call_id",
+          "call_revision",
+          "source",
+          "status",
+          "critical_status",
+          "current_revision",
+          "revisions",
+          "active_reviews",
+          "stale_reviews",
+          "has_stale_reviews",
+          "effective_decisions"
+        ],
+        "title": "CallAssessmentResponse",
+        "description": "Versioned QA assessment with separated human coach review overlays."
+      },
       "CallAssignmentRequest": {
         "properties": {
           "agent_id": {
@@ -5087,6 +5708,67 @@
           "recommendation"
         ],
         "title": "CoachingInsightItem"
+      },
+      "CoachingPlanListResponse": {
+        "properties": {
+          "plans": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Plans"
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count"
+          }
+        },
+        "type": "object",
+        "required": [
+          "plans",
+          "count"
+        ],
+        "title": "CoachingPlanListResponse"
+      },
+      "CoachingPlanProgressResponse": {
+        "properties": {
+          "plan": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Plan"
+          },
+          "progress": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Progress"
+          }
+        },
+        "type": "object",
+        "required": [
+          "plan",
+          "progress"
+        ],
+        "title": "CoachingPlanProgressResponse"
+      },
+      "CoachingPlanResponse": {
+        "properties": {
+          "plan": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Plan"
+          },
+          "idempotent_replay": {
+            "type": "boolean",
+            "title": "Idempotent Replay",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "plan"
+        ],
+        "title": "CoachingPlanResponse"
       },
       "CoachingResult": {
         "properties": {
@@ -5696,6 +6378,179 @@
         "type": "object",
         "title": "ConversationControlResult",
         "description": "Typed output from the `conversation_control` analyzer (PR 07)."
+      },
+      "CreateCoachingPlanInput": {
+        "properties": {
+          "agent_id": {
+            "type": "string",
+            "title": "Agent Id"
+          },
+          "behavior": {
+            "type": "string",
+            "const": "pending_owner_and_timeframe",
+            "title": "Behavior",
+            "default": "pending_owner_and_timeframe"
+          },
+          "selection_rules": {
+            "$ref": "#/components/schemas/PlanSelectionRules"
+          },
+          "baseline_start": {
+            "type": "string",
+            "title": "Baseline Start"
+          },
+          "baseline_end": {
+            "type": "string",
+            "title": "Baseline End"
+          },
+          "metric_version": {
+            "type": "string",
+            "title": "Metric Version",
+            "default": "coaching_support_v2"
+          },
+          "target_rate": {
+            "type": "number",
+            "maximum": 1.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Target Rate"
+          },
+          "exercise": {
+            "type": "string",
+            "title": "Exercise"
+          },
+          "follow_up_date": {
+            "type": "string",
+            "title": "Follow Up Date"
+          },
+          "created_by": {
+            "type": "string",
+            "title": "Created By",
+            "default": "coach"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "agent_id",
+          "baseline_start",
+          "baseline_end",
+          "target_rate",
+          "exercise",
+          "follow_up_date"
+        ],
+        "title": "CreateCoachingPlanInput",
+        "description": "Strict input for `POST /coaching/plans`."
+      },
+      "CreateCoachingPlanReviewInput": {
+        "properties": {
+          "expected_revision": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Expected Revision"
+          },
+          "decision": {
+            "type": "string",
+            "enum": [
+              "continue",
+              "modify",
+              "close"
+            ],
+            "title": "Decision"
+          },
+          "rationale": {
+            "type": "string",
+            "title": "Rationale"
+          },
+          "reviewer_id": {
+            "type": "string",
+            "title": "Reviewer Id",
+            "default": "coach"
+          },
+          "new_target_rate": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1.0,
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "New Target Rate"
+          },
+          "new_follow_up_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "New Follow Up Date"
+          },
+          "new_exercise": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "New Exercise"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "expected_revision",
+          "decision",
+          "rationale"
+        ],
+        "title": "CreateCoachingPlanReviewInput",
+        "description": "Strict input for `POST /coaching/plans/{plan_id}/reviews`."
+      },
+      "CreateCoachingSessionInput": {
+        "properties": {
+          "expected_revision": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Expected Revision"
+          },
+          "held_at": {
+            "type": "string",
+            "title": "Held At"
+          },
+          "agreement": {
+            "type": "string",
+            "title": "Agreement"
+          },
+          "next_step": {
+            "type": "string",
+            "title": "Next Step"
+          },
+          "next_check_in": {
+            "type": "string",
+            "title": "Next Check In"
+          },
+          "coach_id": {
+            "type": "string",
+            "title": "Coach Id",
+            "default": "coach"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "expected_revision",
+          "held_at",
+          "agreement",
+          "next_step",
+          "next_check_in"
+        ],
+        "title": "CreateCoachingSessionInput",
+        "description": "Strict input for `POST /coaching/plans/{plan_id}/sessions`."
       },
       "CustomerEffortResult": {
         "properties": {
@@ -7342,6 +8197,53 @@
         ],
         "title": "PipelineResponse",
         "description": "Response from the full call analysis pipeline.\n\nFas 4 additions: `results` contains the full analyzer output dict (including\n\"agent_performance\", \"qa\"/\"compliance_qa\", \"agent_assessment\", \"customer_metrics\",\n\"agent_assessment_local\" etc.). This makes the new call-center features\navailable over the API as required by the plan.\n\nFas 5: `analyzer_results` provides a typed view of the same data for\ndocumentation and type-safe consumers. `results` stays `dict[str, Any]`\nfor backward compatibility."
+      },
+      "PlanSelectionRules": {
+        "properties": {
+          "call_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Call Type",
+            "default": "support"
+          },
+          "min_calls": {
+            "type": "integer",
+            "maximum": 500.0,
+            "minimum": 1.0,
+            "title": "Min Calls",
+            "default": 10
+          },
+          "policy_requires_timeframe": {
+            "type": "boolean",
+            "title": "Policy Requires Timeframe",
+            "default": true
+          },
+          "exclude_abrupt_endings": {
+            "type": "boolean",
+            "title": "Exclude Abrupt Endings",
+            "default": true
+          },
+          "exclude_unknown_role": {
+            "type": "boolean",
+            "title": "Exclude Unknown Role",
+            "default": true
+          },
+          "deduplicate": {
+            "type": "boolean",
+            "title": "Deduplicate",
+            "default": true
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "PlanSelectionRules",
+        "description": "Explicit cohort filter and minimum sample threshold for comparable calls."
       },
       "PredictiveResult": {
         "properties": {

@@ -643,6 +643,130 @@ export interface paths {
         patch: operations["update_call_assignment_calls__call_id__assignment_patch"];
         trace?: never;
     };
+    "/calls/{call_id}/assessment": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Call Assessment
+         * @description Return versioned QA assessment, evidence anchors, and review overlay state.
+         */
+        get: operations["get_call_assessment_calls__call_id__assessment_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/assessments/{assessment_id}/reviews": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create Assessment Review
+         * @description Accept, modify, or reject an assessment decision with idempotency & revision check.
+         */
+        post: operations["create_assessment_review_assessments__assessment_id__reviews_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/coaching/plans": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Coaching Plans
+         * @description List persisted coaching development plans.
+         */
+        get: operations["list_coaching_plans_coaching_plans_get"];
+        put?: never;
+        /**
+         * Create Coaching Plan
+         * @description Create a coaching development plan with explicit selection rules and chronology.
+         */
+        post: operations["create_coaching_plan_coaching_plans_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/coaching/plans/{plan_id}/sessions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create Coaching Session
+         * @description Record a coaching session and lock baseline_snapshot on the first session.
+         */
+        post: operations["create_coaching_session_coaching_plans__plan_id__sessions_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/coaching/plans/{plan_id}/progress": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Coaching Plan Progress
+         * @description Compute before/after coaching progress, exclusions, staleness, and example links.
+         */
+        get: operations["get_coaching_plan_progress_coaching_plans__plan_id__progress_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/coaching/plans/{plan_id}/reviews": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Review Coaching Plan
+         * @description Record a follow-up plan review decision (`continue` | `modify` | `close`).
+         */
+        post: operations["review_coaching_plan_coaching_plans__plan_id__reviews_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/llm/analysis-profiles": {
         parameters: {
             query?: never;
@@ -1634,6 +1758,62 @@ export interface components {
             /** Related To */
             related_to?: string[] | null;
         };
+        /**
+         * AssessmentReviewRequest
+         * @description Request body for `POST /assessments/{assessment_id}/reviews`.
+         */
+        AssessmentReviewRequest: {
+            /** Expected Revision */
+            expected_revision: number;
+            /**
+             * Target Type
+             * @enum {string}
+             */
+            target_type: "criterion" | "critical_obligation" | "overall";
+            /** Target Id */
+            target_id: string;
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "accept" | "modify" | "reject";
+            /** New Decision */
+            new_decision: string;
+            /** Reason */
+            reason: string;
+            /**
+             * Reviewer Id
+             * @default coach
+             */
+            reviewer_id: string;
+            /** Evidence Refs */
+            evidence_refs?: {
+                [key: string]: unknown;
+            }[];
+        };
+        /**
+         * AssessmentReviewResponse
+         * @description Response from `POST /assessments/{assessment_id}/reviews`.
+         */
+        AssessmentReviewResponse: {
+            /** Call Id */
+            call_id: string;
+            /** Call Revision */
+            call_revision: number;
+            /** Review */
+            review: {
+                [key: string]: unknown;
+            };
+            /** Assessment State */
+            assessment_state: {
+                [key: string]: unknown;
+            };
+            /**
+             * Idempotent Replay
+             * @default false
+             */
+            idempotent_replay: boolean;
+        };
         /** BatchAnalyzeConversationItem */
         BatchAnalyzeConversationItem: {
             /** File */
@@ -1936,6 +2116,61 @@ export interface components {
             file: string;
         };
         /**
+         * CallAssessmentResponse
+         * @description Versioned QA assessment with separated human coach review overlays.
+         */
+        CallAssessmentResponse: {
+            /** Call Id */
+            call_id: string;
+            /** Call Revision */
+            call_revision: number;
+            /** Source */
+            source: {
+                [key: string]: unknown;
+            };
+            /** Coverage */
+            coverage?: number | null;
+            /** Status */
+            status: string;
+            /** Critical Status */
+            critical_status: string;
+            /**
+             * Approval Blocked
+             * @default false
+             */
+            approval_blocked: boolean;
+            /** Approval Block Reasons */
+            approval_block_reasons?: string[];
+            /** Evidence Refs */
+            evidence_refs?: {
+                [key: string]: unknown;
+            }[];
+            /** Current Revision */
+            current_revision: {
+                [key: string]: unknown;
+            };
+            /** Revisions */
+            revisions: {
+                [key: string]: unknown;
+            }[];
+            /** Active Reviews */
+            active_reviews: {
+                [key: string]: unknown;
+            }[];
+            /** Stale Reviews */
+            stale_reviews: {
+                [key: string]: unknown;
+            }[];
+            /** Has Stale Reviews */
+            has_stale_reviews: boolean;
+            /** Effective Decisions */
+            effective_decisions: {
+                [key: string]: {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        /**
          * CallAssignmentRequest
          * @description Operator update payload for PATCH /calls/{call_id}/assignment.
          */
@@ -2158,6 +2393,38 @@ export interface components {
             recommendation: string;
             /** Evidence */
             evidence?: unknown;
+        };
+        /** CoachingPlanListResponse */
+        CoachingPlanListResponse: {
+            /** Plans */
+            plans: {
+                [key: string]: unknown;
+            }[];
+            /** Count */
+            count: number;
+        };
+        /** CoachingPlanProgressResponse */
+        CoachingPlanProgressResponse: {
+            /** Plan */
+            plan: {
+                [key: string]: unknown;
+            };
+            /** Progress */
+            progress: {
+                [key: string]: unknown;
+            };
+        };
+        /** CoachingPlanResponse */
+        CoachingPlanResponse: {
+            /** Plan */
+            plan: {
+                [key: string]: unknown;
+            };
+            /**
+             * Idempotent Replay
+             * @default false
+             */
+            idempotent_replay: boolean;
         };
         /**
          * CoachingResult
@@ -2481,6 +2748,88 @@ export interface components {
             llm_enrichment?: {
                 [key: string]: unknown;
             } | null;
+        };
+        /**
+         * CreateCoachingPlanInput
+         * @description Strict input for `POST /coaching/plans`.
+         */
+        CreateCoachingPlanInput: {
+            /** Agent Id */
+            agent_id: string;
+            /**
+             * Behavior
+             * @default pending_owner_and_timeframe
+             * @constant
+             */
+            behavior: "pending_owner_and_timeframe";
+            selection_rules?: components["schemas"]["PlanSelectionRules"];
+            /** Baseline Start */
+            baseline_start: string;
+            /** Baseline End */
+            baseline_end: string;
+            /**
+             * Metric Version
+             * @default coaching_support_v2
+             */
+            metric_version: string;
+            /** Target Rate */
+            target_rate: number;
+            /** Exercise */
+            exercise: string;
+            /** Follow Up Date */
+            follow_up_date: string;
+            /**
+             * Created By
+             * @default coach
+             */
+            created_by: string;
+        };
+        /**
+         * CreateCoachingPlanReviewInput
+         * @description Strict input for `POST /coaching/plans/{plan_id}/reviews`.
+         */
+        CreateCoachingPlanReviewInput: {
+            /** Expected Revision */
+            expected_revision: number;
+            /**
+             * Decision
+             * @enum {string}
+             */
+            decision: "continue" | "modify" | "close";
+            /** Rationale */
+            rationale: string;
+            /**
+             * Reviewer Id
+             * @default coach
+             */
+            reviewer_id: string;
+            /** New Target Rate */
+            new_target_rate?: number | null;
+            /** New Follow Up Date */
+            new_follow_up_date?: string | null;
+            /** New Exercise */
+            new_exercise?: string | null;
+        };
+        /**
+         * CreateCoachingSessionInput
+         * @description Strict input for `POST /coaching/plans/{plan_id}/sessions`.
+         */
+        CreateCoachingSessionInput: {
+            /** Expected Revision */
+            expected_revision: number;
+            /** Held At */
+            held_at: string;
+            /** Agreement */
+            agreement: string;
+            /** Next Step */
+            next_step: string;
+            /** Next Check In */
+            next_check_in: string;
+            /**
+             * Coach Id
+             * @default coach
+             */
+            coach_id: string;
         };
         /**
          * CustomerEffortResult
@@ -3340,6 +3689,42 @@ export interface components {
              * @description Server call record revision
              */
             revision?: number | null;
+        };
+        /**
+         * PlanSelectionRules
+         * @description Explicit cohort filter and minimum sample threshold for comparable calls.
+         */
+        PlanSelectionRules: {
+            /**
+             * Call Type
+             * @default support
+             */
+            call_type: string | null;
+            /**
+             * Min Calls
+             * @default 10
+             */
+            min_calls: number;
+            /**
+             * Policy Requires Timeframe
+             * @default true
+             */
+            policy_requires_timeframe: boolean;
+            /**
+             * Exclude Abrupt Endings
+             * @default true
+             */
+            exclude_abrupt_endings: boolean;
+            /**
+             * Exclude Unknown Role
+             * @default true
+             */
+            exclude_unknown_role: boolean;
+            /**
+             * Deduplicate
+             * @default true
+             */
+            deduplicate: boolean;
         };
         /**
          * PredictiveResult
@@ -5346,6 +5731,245 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_call_assessment_calls__call_id__assessment_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                call_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CallAssessmentResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_assessment_review_assessments__assessment_id__reviews_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                assessment_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AssessmentReviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssessmentReviewResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_coaching_plans_coaching_plans_get: {
+        parameters: {
+            query?: {
+                agent_id?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CoachingPlanListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_coaching_plan_coaching_plans_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateCoachingPlanInput"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CoachingPlanResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_coaching_session_coaching_plans__plan_id__sessions_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                plan_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateCoachingSessionInput"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CoachingPlanResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_coaching_plan_progress_coaching_plans__plan_id__progress_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                plan_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CoachingPlanProgressResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    review_coaching_plan_coaching_plans__plan_id__reviews_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                plan_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateCoachingPlanReviewInput"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CoachingPlanResponse"];
                 };
             };
             /** @description Validation Error */

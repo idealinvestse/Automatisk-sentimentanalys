@@ -35,6 +35,12 @@ const ALLOWED_PATHS = new Set([
   "calls",
   "calls/:id",
   "calls/:id/assignment",
+  "calls/:id/assessment",
+  "assessments/:id/reviews",
+  "coaching/plans",
+  "coaching/plans/:id/sessions",
+  "coaching/plans/:id/progress",
+  "coaching/plans/:id/reviews",
   "llm/analysis-profiles",
   "llm/analysis-profiles/:id",
   "upload",
@@ -72,9 +78,15 @@ function isAllowedPath(parts: string[]): boolean {
     .split("/")
     .map((part, index) => {
       if (
-        (index === 1 && ["agent_performance", "agents", "calls"].includes(parts[0]?.toLowerCase() ?? "")) ||
+        (index === 1 &&
+          ["agent_performance", "agents", "calls", "assessments"].includes(
+            parts[0]?.toLowerCase() ?? "",
+          )) ||
         (index === 2 && parts[0]?.toLowerCase() === "llm") ||
-        (index === 2 && parts[0]?.toLowerCase() === "transcription")
+        (index === 2 && parts[0]?.toLowerCase() === "transcription") ||
+        (index === 2 &&
+          parts[0]?.toLowerCase() === "coaching" &&
+          parts[1]?.toLowerCase() === "plans")
       ) {
         return ":id";
       }
@@ -100,6 +112,8 @@ async function proxy(req: NextRequest, pathParts: string[]): Promise<NextRespons
   if (requestId) headers.set("x-request-id", requestId);
   const authHeader = req.headers.get("authorization");
   if (authHeader) headers.set("authorization", authHeader);
+  const idemKey = req.headers.get("idempotency-key");
+  if (idemKey) headers.set("idempotency-key", idemKey);
   const key = apiKey();
   if (key) headers.set("x-api-key", key);
 

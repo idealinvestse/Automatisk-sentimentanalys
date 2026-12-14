@@ -39,6 +39,12 @@ KNOWN_PATHS = frozenset(
         "/calls",
         "/calls/{call_id}",
         "/calls/{call_id}/assignment",
+        "/calls/{call_id}/assessment",
+        "/assessments/{assessment_id}/reviews",
+        "/coaching/plans",
+        "/coaching/plans/{plan_id}/sessions",
+        "/coaching/plans/{plan_id}/progress",
+        "/coaching/plans/{plan_id}/reviews",
         "/llm/analysis-profiles",
         "/llm/analysis-profiles/{perspective_id}",
         "/llm/providers",
@@ -67,6 +73,34 @@ REQUIRED_BODY_FIELDS = {
     ("/edge/analyze-text", "post"): {"text"},
     ("/edge/analyze-segments", "post"): {"segments"},
     ("/calls/{call_id}", "put"): set(),
+    ("/assessments/{assessment_id}/reviews", "post"): {
+        "expected_revision",
+        "target_type",
+        "target_id",
+        "action",
+        "new_decision",
+        "reason",
+    },
+    ("/coaching/plans", "post"): {
+        "agent_id",
+        "baseline_start",
+        "baseline_end",
+        "target_rate",
+        "exercise",
+        "follow_up_date",
+    },
+    ("/coaching/plans/{plan_id}/sessions", "post"): {
+        "expected_revision",
+        "held_at",
+        "agreement",
+        "next_step",
+        "next_check_in",
+    },
+    ("/coaching/plans/{plan_id}/reviews", "post"): {
+        "expected_revision",
+        "decision",
+        "rationale",
+    },
 }
 
 

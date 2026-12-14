@@ -7,6 +7,7 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/com
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { EmptyState } from "@/components/empty-state";
+import { CoachingPlansPanel } from "@/components/coaching-plans-panel";
 import { useDemoReports } from "@/hooks/use-demo-reports";
 import { useAgentPerformance } from "@/hooks/use-agent-performance";
 import type { CoachingV2Recommendation } from "@/lib/api/client";
@@ -274,6 +275,8 @@ export default function AgentsPage() {
           ))}
         </div>
       )}
+
+      <CoachingPlansPanel />
     </div>
   );
 }
