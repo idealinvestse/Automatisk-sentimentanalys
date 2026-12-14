@@ -5,12 +5,15 @@ import { Users, AlertTriangle, WifiOff, Info } from "lucide-react";
 
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { EmptyState } from "@/components/empty-state";
 import { CoachingPlansPanel } from "@/components/coaching-plans-panel";
+import { AgentCallTypeChart } from "@/components/charts/agent-coaching-charts";
 import { useDemoReports } from "@/hooks/use-demo-reports";
 import { useAgentPerformance } from "@/hooks/use-agent-performance";
 import type { CoachingV2Recommendation } from "@/lib/api/client";
+import { getExclusionReasonLabel } from "@/lib/coaching-labels";
 import { extractCoachingV2, type RealCall } from "@/lib/real-data";
 
 const TREND_LABEL: Record<string, string> = {
@@ -76,22 +79,27 @@ export default function AgentsPage() {
 
   return (
     <div className="flex flex-col gap-6">
-      <div>
-        <h1 className="text-xl font-semibold tracking-tight">Agentprestanda</h1>
-        <p className="text-sm text-muted-foreground">
-          {usingVerifiedHistory ? (
-            <>
-              Verifierad och kronologiskt ordnad agenthistorik via{" "}
-              <code>GET /agents/&#123;agent_id&#125;/performance</code>.
-            </>
-          ) : (
-            <>
-              Sentiment, QA-poäng och larm per agent över demosamtalen via{" "}
-              <code>POST /agent_performance/&#123;agent_id&#125;</code> (urval, ej verifierad
-              serverhistorik).
-            </>
-          )}
-        </p>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="text-xl font-semibold tracking-tight">Agentprestanda</h1>
+          <p className="text-sm text-muted-foreground">
+            {usingVerifiedHistory ? (
+              <>
+                Verifierad och kronologiskt ordnad agenthistorik via{" "}
+                <code>GET /agents/&#123;agent_id&#125;/performance</code>.
+              </>
+            ) : (
+              <>
+                Sentiment, QA-poäng och larm per agent över demosamtalen via{" "}
+                <code>POST /agent_performance/&#123;agent_id&#125;</code> (urval, ej verifierad
+                serverhistorik).
+              </>
+            )}
+          </p>
+        </div>
+        <Button variant="outline" size="sm" asChild>
+          <Link href="/coaching">Öppna coacharbetsyta</Link>
+        </Button>
       </div>
 
       {usingLiveData && unassignedOrUnverifiedCount > 0 ? (
@@ -205,6 +213,11 @@ export default function AgentsPage() {
                 {agent.excludedCount > 0 ? (
                   <div className="col-span-2 text-xs text-muted-foreground">
                     Exkluderade samtal: {agent.excludedCount}
+                    {Object.keys(agent.excludedByReason).length > 0
+                      ? ` (${Object.entries(agent.excludedByReason)
+                          .map(([r, n]) => `${getExclusionReasonLabel(r)}: ${n}`)
+                          .join(", ")})`
+                      : ""}
                   </div>
                 ) : null}
                 {agent.complianceFlagCount > 0 ? (
@@ -276,7 +289,22 @@ export default function AgentsPage() {
         </div>
       )}
 
-      <CoachingPlansPanel />
+      {agents.some((a) => Object.keys(a.byCallType).length > 0) ? (
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+          {agents
+            .filter((a) => Object.keys(a.byCallType).length > 0)
+            .slice(0, 4)
+            .map((a) => (
+              <AgentCallTypeChart
+                key={`chart-${a.agent}`}
+                agentId={a.agent}
+                byCallType={a.byCallType}
+              />
+            ))}
+        </div>
+      ) : null}
+
+      <CoachingPlansPanel suggestedAgents={agents.map((a) => a.agent)} />
     </div>
   );
 }

@@ -33,8 +33,24 @@ const RISK_TONE: Record<string, "destructive" | "default" | "secondary" | "succe
   low: "success",
 };
 
+const MIN_BENCHMARK_CALLS = 5;
+
 function pct(value: number): string {
-  return `${Math.round(value * 100)}%`;
+  return `${Math.round(value * 100)} %`;
+}
+
+function sentimentTone(score: number): {
+  label: string;
+  kpiTone: "success" | "destructive" | "default";
+  badgeVariant: "success" | "destructive" | "secondary";
+} {
+  if (score >= 0.55) {
+    return { label: "Positivt snitt", kpiTone: "success", badgeVariant: "success" };
+  }
+  if (score <= 0.45) {
+    return { label: "Negativt snitt", kpiTone: "destructive", badgeVariant: "destructive" };
+  }
+  return { label: "Neutralt snitt", kpiTone: "default", badgeVariant: "secondary" };
 }
 
 function KpiCard({
@@ -121,9 +137,9 @@ export default function ExecutivePage() {
             <KpiCard
               icon={TrendingUp}
               label="Snitt sentiment"
-              value={summary.kpis.avgSentiment.toFixed(2)}
-              hint={summary.kpis.avgSentiment >= 0 ? "positiv lutning" : "negativ lutning"}
-              tone={summary.kpis.avgSentiment >= 0 ? "success" : "destructive"}
+              value={pct(summary.kpis.avgSentiment)}
+              hint={sentimentTone(summary.kpis.avgSentiment).label}
+              tone={sentimentTone(summary.kpis.avgSentiment).kpiTone}
             />
             <KpiCard
               icon={AlertTriangle}
@@ -218,11 +234,10 @@ export default function ExecutivePage() {
                         QA {cat.avgQa?.toFixed(0) ?? "-"}
                       </span>
                       <Badge
-                        variant={cat.avgSentiment >= 0 ? "success" : "destructive"}
+                        variant={sentimentTone(cat.avgSentiment).badgeVariant}
                         className="tabular-nums"
                       >
-                        {cat.avgSentiment >= 0 ? "+" : ""}
-                        {cat.avgSentiment.toFixed(2)}
+                        {pct(cat.avgSentiment)}
                       </Badge>
                     </div>
                   </div>
@@ -236,10 +251,11 @@ export default function ExecutivePage() {
             <CardHeader>
               <CardTitle className="flex items-center gap-2 text-base">
                 <Award className="size-4" />
-                Agentbenchmark
+                Agentöversikt
               </CardTitle>
               <CardDescription>
-                Rankad efter snitt-QA. Empathy från <code>agent_performance</code> om tillgängligt.
+                Samtalsvolym, QA och empati per telefonist. Rangordning kräver minst{" "}
+                {MIN_BENCHMARK_CALLS} samtal med verifierat underlag.
               </CardDescription>
             </CardHeader>
             <CardContent>
@@ -247,40 +263,54 @@ export default function ExecutivePage() {
                 <table className="w-full text-sm">
                   <thead>
                     <tr className="border-b border-border text-left text-xs text-muted-foreground">
-                      <th className="py-2 pr-4 font-medium">Agent</th>
+                      <th className="py-2 pr-4 font-medium">Telefonist</th>
                       <th className="py-2 pr-4 font-medium">Samtal</th>
                       <th className="py-2 pr-4 font-medium">QA</th>
                       <th className="py-2 pr-4 font-medium">Sentiment</th>
-                      <th className="py-2 pr-4 font-medium">Empathy</th>
+                      <th className="py-2 pr-4 font-medium">Empati</th>
                       <th className="py-2 pr-4 font-medium">Larm</th>
                       <th className="py-2 pr-4 font-medium">Churn-risk</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {summary.agentBenchmarks.map((agent, idx) => (
-                      <tr key={agent.agent} className="border-b border-border/50 last:border-0">
-                        <td className="py-2 pr-4">
-                          <div className="flex items-center gap-2">
-                            {idx === 0 ? (
-                              <Award className="size-3.5 text-amber-500" />
-                            ) : null}
-                            <span className="font-medium">{agent.agent}</span>
-                          </div>
-                        </td>
-                        <td className="py-2 pr-4 tabular-nums">{agent.calls}</td>
-                        <td className="py-2 pr-4 tabular-nums">{agent.avgQaScore?.toFixed(1) ?? "-"}</td>
-                        <td className="py-2 pr-4 tabular-nums">
-                          <SentimentBadge value={agent.avgSentiment} />
-                        </td>
-                        <td className="py-2 pr-4 tabular-nums">
-                          {agent.avgEmpathy !== null ? agent.avgEmpathy.toFixed(2) : "—"}
-                        </td>
-                        <td className="py-2 pr-4 tabular-nums">{agent.alertCount}</td>
-                        <td className="py-2 pr-4 tabular-nums">
-                          <RiskBadge value={agent.avgChurnRisk} />
-                        </td>
-                      </tr>
-                    ))}
+                    {summary.agentBenchmarks.map((agent, idx) => {
+                      const eligibleTop =
+                        idx === 0 &&
+                        agent.calls >= MIN_BENCHMARK_CALLS &&
+                        agent.agent !== "Ej tilldelad";
+                      return (
+                        <tr key={agent.agent} className="border-b border-border/50 last:border-0">
+                          <td className="py-2 pr-4">
+                            <div className="flex flex-wrap items-center gap-2">
+                              {eligibleTop ? (
+                                <Award
+                                  className="size-3.5 text-amber-500"
+                                  aria-label="Högst snitt på tillräckligt underlag"
+                                />
+                              ) : null}
+                              <span className="font-medium">{agent.agent}</span>
+                              {agent.calls < MIN_BENCHMARK_CALLS ? (
+                                <Badge variant="outline" className="text-[10px]">
+                                  Underlag &lt; {MIN_BENCHMARK_CALLS} samtal
+                                </Badge>
+                              ) : null}
+                            </div>
+                          </td>
+                          <td className="py-2 pr-4 tabular-nums">{agent.calls}</td>
+                          <td className="py-2 pr-4 tabular-nums">{agent.avgQaScore?.toFixed(1) ?? "-"}</td>
+                          <td className="py-2 pr-4 tabular-nums">
+                            <SentimentBadge value={agent.avgSentiment} />
+                          </td>
+                          <td className="py-2 pr-4 tabular-nums">
+                            {agent.avgEmpathy !== null ? `${Math.round(agent.avgEmpathy * 100)} %` : "—"}
+                          </td>
+                          <td className="py-2 pr-4 tabular-nums">{agent.alertCount}</td>
+                          <td className="py-2 pr-4 tabular-nums">
+                            <RiskBadge value={agent.avgChurnRisk} />
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -319,13 +349,12 @@ function RiskBar({ label, value, positive = false }: { label: string; value: num
 }
 
 function SentimentBadge({ value }: { value: number }) {
-  const Icon = value >= 0.05 ? TrendingUp : value <= -0.05 ? TrendingDown : Minus;
-  const tone = value >= 0.05 ? "success" : value <= -0.05 ? "destructive" : "secondary";
+  const Icon = value >= 0.55 ? TrendingUp : value <= 0.45 ? TrendingDown : Minus;
+  const { badgeVariant } = sentimentTone(value);
   return (
-    <Badge variant={tone} className="gap-1 tabular-nums">
+    <Badge variant={badgeVariant} className="gap-1 tabular-nums">
       <Icon className="size-3" />
-      {value >= 0 ? "+" : ""}
-      {value.toFixed(2)}
+      {pct(value)}
     </Badge>
   );
 }

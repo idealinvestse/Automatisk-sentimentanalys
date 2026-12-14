@@ -9,6 +9,7 @@ import { stubDashboardApi } from "./helpers/mock-api";
 
 const ROUTES = [
   { path: "/", h1: "Översikt" },
+  { path: "/coaching", h1: "Coachning" },
   { path: "/analytics", h1: "Analys" },
   { path: "/analysis", h1: "Analysdetaljer" },
   { path: "/agents", h1: "Agentprestanda" },

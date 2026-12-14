@@ -1464,19 +1464,10 @@ export class ApiClient {
   /** PR 09: Submit a human coach review overlay with Idempotency-Key + expected_revision. */
   postAssessmentReview(
     assessmentId: string,
-    body: {
-      expected_revision: number;
-      target_type: "criterion" | "critical_obligation" | "overall";
-      target_id: string;
-      action: "accept" | "modify" | "reject";
-      new_decision: string;
-      reason: string;
-      reviewer_id?: string;
-      evidence_refs?: Array<Record<string, unknown>>;
-    },
+    body: AssessmentReviewBody,
     idempotencyKey: string,
   ) {
-    return this.request<Record<string, unknown>>(
+    return this.request<AssessmentReviewResponsePayload>(
       `/assessments/${encodeURIComponent(assessmentId)}/reviews`,
       {
         method: "POST",
@@ -1496,7 +1487,7 @@ export class ApiClient {
 
   /** PR 09: Create a coaching development plan with explicit selection rules. */
   createCoachingPlan(
-    body: Record<string, unknown>,
+    body: CreateCoachingPlanBody,
     idempotencyKey: string,
   ) {
     return this.request<CoachingPlanMutationResponse>("/coaching/plans", {
@@ -1509,7 +1500,7 @@ export class ApiClient {
   /** PR 09: Record a completed coaching session and lock baseline_snapshot. */
   recordCoachingSession(
     planId: string,
-    body: Record<string, unknown>,
+    body: CreateCoachingSessionBody,
     idempotencyKey: string,
   ) {
     return this.request<CoachingPlanMutationResponse>(
@@ -1532,7 +1523,7 @@ export class ApiClient {
   /** PR 09: Review a coaching plan (`continue`, `modify`, `close`). */
   reviewCoachingPlan(
     planId: string,
-    body: Record<string, unknown>,
+    body: CreateCoachingPlanReviewBody,
     idempotencyKey: string,
   ) {
     return this.request<CoachingPlanMutationResponse>(
@@ -1544,6 +1535,66 @@ export class ApiClient {
       },
     );
   }
+}
+
+export interface PlanSelectionRulesPayload {
+  call_type?: string | null;
+  min_calls?: number;
+  policy_requires_timeframe?: boolean;
+  exclude_abrupt_endings?: boolean;
+  exclude_unknown_role?: boolean;
+  deduplicate?: boolean;
+}
+
+export interface CreateCoachingPlanBody {
+  agent_id: string;
+  behavior: "pending_owner_and_timeframe";
+  selection_rules: PlanSelectionRulesPayload;
+  baseline_start: string;
+  baseline_end: string;
+  metric_version: string;
+  target_rate: number;
+  exercise: string;
+  follow_up_date: string;
+  created_by?: string;
+}
+
+export interface CreateCoachingSessionBody {
+  expected_revision: number;
+  held_at: string;
+  agreement: string;
+  next_step: string;
+  next_check_in: string;
+  coach_id?: string;
+}
+
+export interface CreateCoachingPlanReviewBody {
+  expected_revision: number;
+  decision: "continue" | "modify" | "close";
+  rationale: string;
+  reviewer_id?: string;
+  new_target_rate?: number;
+  new_follow_up_date?: string;
+  new_exercise?: string;
+}
+
+export interface AssessmentReviewBody {
+  expected_revision: number;
+  target_type: "criterion" | "critical_obligation" | "overall";
+  target_id: string;
+  action: "accept" | "modify" | "reject";
+  new_decision: string;
+  reason: string;
+  reviewer_id?: string;
+  evidence_refs?: Array<Record<string, unknown>>;
+}
+
+export interface AssessmentReviewResponsePayload {
+  call_id: string;
+  call_revision: number;
+  review: Record<string, unknown>;
+  assessment_state: Record<string, unknown>;
+  idempotent_replay: boolean;
 }
 
 export interface CallAssessmentPayload {
@@ -1593,8 +1644,14 @@ export interface CoachingPlanProgress {
   after_denominator: number;
   after_rate: number | null;
   delta_pp: number | null;
-  status: "too_early_to_assess" | "in_progress" | "target_reached";
+  status:
+    | "too_early_to_assess"
+    | "in_progress"
+    | "target_reached"
+    | "comparison_stale"
+    | "waiting_for_session";
   status_label: string;
+  has_session?: boolean;
   baseline_locked: boolean;
   comparison_stale: boolean;
   stale_reasons: string[];

@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
   LayoutDashboard,
+  GraduationCap,
   LineChart,
   Users,
   Sparkles,
@@ -20,6 +21,7 @@ import { cn } from "@/lib/utils";
 
 const ICONS: Record<string, LucideIcon> = {
   LayoutDashboard,
+  GraduationCap,
   LineChart,
   Users,
   Sparkles,

@@ -7,6 +7,7 @@ export interface NavItem {
 
 export const NAV_ITEMS: NavItem[] = [
   { href: "/", label: "Översikt", icon: "LayoutDashboard" },
+  { href: "/coaching", label: "Coachning", icon: "GraduationCap" },
   { href: "/analytics", label: "Analys & Trender", icon: "LineChart" },
   { href: "/analysis", label: "Analysdetaljer", icon: "Microscope" },
   { href: "/agents", label: "Agentprestanda", icon: "Users" },

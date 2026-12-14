@@ -10,6 +10,7 @@ import type {
   ActiveListeningResult,
   AnalyzerRouting,
   AspectItem,
+  CallClosureResult,
   CoachingEvidenceRefPayload,
   CoachingResult,
   CoachingV2Conflict,
@@ -19,6 +20,8 @@ import type {
   CoachingV2Result,
   CoachingV2Strength,
   ComplianceRiskResult,
+  ConversationControlResult,
+  CriticalObligationResult,
   CustomerEffortResult,
   DeepPathCCP,
   DegradationInfo,
@@ -261,47 +264,124 @@ export function extractEmotionTimeline(
 // ---------------------------------------------------------------------------
 
 export interface QaCriterion {
+  id?: string;
   criterion: string;
   passed: boolean | null;
   status?: "passed" | "failed" | "not_applicable" | "not_evaluable";
   score: number | null;
   evidence: string;
+  reason?: string | null;
+  evidenceSpans?: Array<Record<string, unknown>>;
 }
 
 export interface CallQa {
   score: number | null;
+  partialScore: number | null;
   passed: boolean | null;
+  status?: "passed" | "failed" | "not_evaluable" | null;
+  notEvaluableReason?: string | null;
+  coverage: number | null;
+  minCoverageThreshold: number | null;
+  finalGradeAvailable: boolean;
+  scorecardName?: string | null;
+  scorecardVersion?: string | null;
+  assessmentMethodVersion?: string | null;
+  criticalObligations: CriticalObligationResult[];
+  criticalStatus?: string | null;
+  approvalBlocked: boolean;
+  approvalBlockReasons: string[];
+  crmDocumentationVerified?: boolean;
+  promisesKeptVerified?: boolean;
+  actualFcrVerified?: boolean;
+  closureStatus?: string | null;
+  closureReason?: string | null;
+  resolutionStatus?: string | null;
+  endingType?: string | null;
   riskLevel: RiskLevel;
   complianceFlags: string[];
   criteria: QaCriterion[];
 }
 
-/** Extract a QA scorecard from a pipeline report. */
+export type CallQaDetail = CallQa;
+
+/** Extract a QA scorecard from a pipeline report (supports PR 08 QA v2 fields). */
 export function extractQa(report: PipelineReport): CallQa | null {
-  const qa = report.results?.qa as Record<string, unknown> | undefined;
-  if (!qa) return null;
+  const qa = (report.analyzer_results?.qa ?? report.results?.qa) as
+    | Record<string, unknown>
+    | undefined
+    | null;
+  if (!qa || typeof qa !== "object") return null;
 
   const criteriaRaw = Array.isArray(qa.criteria_results) ? qa.criteria_results : [];
   const criteria: QaCriterion[] = criteriaRaw.map((c) => {
+    const rec = c && typeof c === "object" ? (c as Record<string, unknown>) : {};
     const rawStatus =
-      c?.status === "not_applicable" || c?.status === "not_evaluable" || c?.status === "passed" || c?.status === "failed"
-        ? c.status
+      rec.status === "not_applicable" ||
+      rec.status === "not_evaluable" ||
+      rec.status === "passed" ||
+      rec.status === "failed"
+        ? rec.status
         : undefined;
     const unmeasured = rawStatus === "not_applicable" || rawStatus === "not_evaluable";
     return {
-      criterion: String(c?.description ?? c?.id ?? ""),
+      id: typeof rec.id === "string" && rec.id.trim() ? rec.id.trim() : undefined,
+      criterion: String(rec.description ?? rec.id ?? ""),
       status: rawStatus,
-      passed: unmeasured ? null : (c?.passed ?? null),
-      score: c?.score == null || unmeasured ? null : Number(c.score) * 100,
-      evidence: Array.isArray(c?.evidence) ? c.evidence.join("; ") : String(c?.evidence ?? ""),
+      passed: unmeasured ? null : (typeof rec.passed === "boolean" ? rec.passed : null),
+      score: rec.score == null || unmeasured ? null : Number(rec.score) * 100,
+      evidence: Array.isArray(rec.evidence)
+        ? rec.evidence.join("; ")
+        : String(rec.evidence ?? ""),
+      reason: typeof rec.reason === "string" ? rec.reason : null,
+      evidenceSpans: Array.isArray(rec.evidence_spans)
+        ? (rec.evidence_spans as Array<Record<string, unknown>>)
+        : [],
     };
   });
 
   const complianceFlags = Array.isArray(qa.compliance_flags) ? qa.compliance_flags.map(String) : [];
+  const criticalObligations = Array.isArray(qa.critical_obligations)
+    ? (qa.critical_obligations as CriticalObligationResult[])
+    : [];
+  const approvalBlockReasons = Array.isArray(qa.approval_block_reasons)
+    ? qa.approval_block_reasons.map(String)
+    : [];
 
   return {
     score: typeof qa.overall_qa_score === "number" ? qa.overall_qa_score : null,
+    partialScore: typeof qa.partial_qa_score === "number" ? qa.partial_qa_score : null,
     passed: typeof qa.passed === "boolean" ? qa.passed : null,
+    status:
+      qa.status === "passed" || qa.status === "failed" || qa.status === "not_evaluable"
+        ? qa.status
+        : null,
+    notEvaluableReason:
+      typeof qa.not_evaluable_reason === "string" ? qa.not_evaluable_reason : null,
+    coverage: typeof qa.coverage === "number" ? qa.coverage : null,
+    minCoverageThreshold:
+      typeof qa.min_coverage_threshold === "number" ? qa.min_coverage_threshold : null,
+    finalGradeAvailable:
+      typeof qa.final_grade_available === "boolean" ? qa.final_grade_available : true,
+    scorecardName: typeof qa.scorecard_name === "string" ? qa.scorecard_name : null,
+    scorecardVersion: typeof qa.scorecard_version === "string" ? qa.scorecard_version : null,
+    assessmentMethodVersion:
+      typeof qa.assessment_method_version === "string" ? qa.assessment_method_version : null,
+    criticalObligations,
+    criticalStatus: typeof qa.critical_status === "string" ? qa.critical_status : null,
+    approvalBlocked: Boolean(qa.approval_blocked),
+    approvalBlockReasons,
+    crmDocumentationVerified:
+      typeof qa.crm_documentation_verified === "boolean"
+        ? qa.crm_documentation_verified
+        : undefined,
+    promisesKeptVerified:
+      typeof qa.promises_kept_verified === "boolean" ? qa.promises_kept_verified : undefined,
+    actualFcrVerified:
+      typeof qa.actual_fcr_verified === "boolean" ? qa.actual_fcr_verified : undefined,
+    closureStatus: typeof qa.closure_status === "string" ? qa.closure_status : null,
+    closureReason: typeof qa.closure_reason === "string" ? qa.closure_reason : null,
+    resolutionStatus: typeof qa.resolution_status === "string" ? qa.resolution_status : null,
+    endingType: typeof qa.ending_type === "string" ? qa.ending_type : null,
     riskLevel: riskLevelFromQa(report),
     complianceFlags,
     criteria,
@@ -814,6 +894,38 @@ export function extractDialect(report: PipelineReport): DialectSensitivityResult
   return raw as unknown as DialectSensitivityResult;
 }
 
+/** Extract conversation control (PR 07). Returns null if analyzer didn't run or unavailable. */
+export function extractConversationControl(
+  report: PipelineReport,
+): ConversationControlResult | null {
+  const typed = report.analyzer_results?.conversation_control;
+  if (isUnavailableResult(typed)) return null;
+  if (typed && typeof typed === "object" && "dimensions" in (typed as object)) {
+    return typed as ConversationControlResult;
+  }
+  const raw = report.results?.conversation_control;
+  if (!raw || typeof raw !== "object" || isUnavailableResult(raw)) return null;
+  if ("dimensions" in (raw as object) || "phase_timeline" in (raw as object)) {
+    return raw as unknown as ConversationControlResult;
+  }
+  return null;
+}
+
+/** Extract call closure & handover assessment (PR 07). Returns null if analyzer didn't run or unavailable. */
+export function extractCallClosure(report: PipelineReport): CallClosureResult | null {
+  const typed = report.analyzer_results?.call_closure;
+  if (isUnavailableResult(typed)) return null;
+  if (typed && typeof typed === "object" && "closure_status" in (typed as object)) {
+    return typed as CallClosureResult;
+  }
+  const raw = report.results?.call_closure;
+  if (!raw || typeof raw !== "object" || isUnavailableResult(raw)) return null;
+  if ("closure_status" in (raw as object) || "resolution_status" in (raw as object)) {
+    return raw as unknown as CallClosureResult;
+  }
+  return null;
+}
+
 /** Extract detailed compliance risk. Returns null if analyzer didn't run. */
 export function extractComplianceRisk(report: PipelineReport): ComplianceRiskResult | null {
   const typed = report.analyzer_results?.compliance_risk;
@@ -925,13 +1037,21 @@ export function extractTrustSurface(report: PipelineReport): {
 
 export interface RealCallDetail {
   callId: string;
-  transcript: { turnId: string; speaker: string; text: string; start: number | null; end?: number | null }[];
+  transcript: {
+    turnId: string;
+    speaker: string;
+    role?: "agent" | "customer" | "unknown";
+    phase?: string | null;
+    text: string;
+    start: number | null;
+    end?: number | null;
+  }[];
   qa: CallQa | null;
   alerts: AlertItem[];
   llmJudge: LlmJudgeResult | null;
   emotionTimeline: EmotionPoint[];
   evidenceQuotes: string[];
-  // Fas 5: typed analyzer outputs
+  // Fas 5 + PR 07 coaching outputs
   emotion: EmotionSegmentResult[];
   aspects: AspectItem[];
   derivedCallSentiment: {
@@ -945,6 +1065,8 @@ export interface RealCallDetail {
   rootCause: RootCauseResult | null;
   coaching: CoachingResult | null;
   coachingV2: CoachingV2Result | null;
+  conversationControl: ConversationControlResult | null;
+  callClosure: CallClosureResult | null;
   customerEffort: CustomerEffortResult | null;
   activeListening: ActiveListeningResult | null;
   empathy: EmpathyResult | null;
@@ -964,12 +1086,45 @@ export interface RealCallDetail {
   };
 }
 
+/** Resolve role ("agent" | "customer" | "unknown") using backend role map + common Swedish/English labels. */
+export function resolveSpeakerRole(
+  speaker: string,
+  roleMap?: Record<string, string> | null,
+): "agent" | "customer" | "unknown" {
+  const mapped = roleMap?.[speaker] ?? roleMap?.[speaker.trim()];
+  if (mapped === "agent" || mapped === "customer") return mapped;
+  const low = speaker.trim().toLowerCase();
+  if (low === "agent" || low === "telefonist" || low === "handläggare" || low === "advisor") {
+    return "agent";
+  }
+  if (low === "kund" || low === "customer" || low === "caller" || low === "uppringare") {
+    return "customer";
+  }
+  return "unknown";
+}
+
 /** Build a full call detail object from a RealCall (transcript + report). */
 export function buildCallDetail({ transcript, report }: RealCall): RealCallDetail {
   const qa = extractQa(report);
   const alerts = extractAlerts(report);
   const llmJudge = extractLlmJudge(report);
   const emotionTimeline = extractEmotionTimeline(report, transcript.segments);
+  const conversationControl = extractConversationControl(report);
+  const callClosure = extractCallClosure(report);
+  const roleMetrics = extractRoleMetrics(report);
+
+  const phaseByTurnId = new Map<string, string>();
+  const roleByTurnId = new Map<string, "agent" | "customer" | "unknown">();
+  if (conversationControl?.phase_timeline) {
+    for (const step of conversationControl.phase_timeline) {
+      if (step.turn_id && step.phase) {
+        phaseByTurnId.set(step.turn_id, step.phase);
+      }
+      if (step.turn_id && step.role) {
+        roleByTurnId.set(step.turn_id, step.role);
+      }
+    }
+  }
 
   // Evidence quotes from QA criteria + alert evidence
   const evidenceQuotes: string[] = [];
@@ -1013,9 +1168,14 @@ export function buildCallDetail({ transcript, report }: RealCall): RealCallDetai
           : reportProps?.timing_known !== false;
       const start = timingKnown && typeof s.start === "number" ? s.start : null;
       const end = timingKnown && typeof s.end === "number" ? s.end : null;
+      const speaker = String(s.speaker ?? "Okänd");
+      const role = roleByTurnId.get(turnId) ?? resolveSpeakerRole(speaker, roleMetrics?.roles);
+      const phase = phaseByTurnId.get(turnId) ?? null;
       return {
         turnId,
-        speaker: String(s.speaker ?? "Okänd"),
+        speaker,
+        role,
+        phase,
         text: String(s.text ?? ""),
         start,
         end,
@@ -1026,7 +1186,7 @@ export function buildCallDetail({ transcript, report }: RealCall): RealCallDetai
     llmJudge,
     emotionTimeline,
     evidenceQuotes: evidenceQuotes.slice(0, 10),
-    // Fas 5: typed analyzer outputs
+    // Fas 5 + PR 07 coaching outputs
     emotion: extractEmotion(report),
     aspects: extractAspects(report),
     derivedCallSentiment: extractDerivedCallSentiment(report),
@@ -1034,6 +1194,8 @@ export function buildCallDetail({ transcript, report }: RealCall): RealCallDetai
     rootCause: extractRootCause(report),
     coaching: extractCoaching(report),
     coachingV2: extractCoachingV2(report),
+    conversationControl,
+    callClosure,
     customerEffort: extractCustomerEffort(report),
     activeListening: extractActiveListening(report),
     empathy: extractEmpathy(report),
@@ -1042,7 +1204,7 @@ export function buildCallDetail({ transcript, report }: RealCall): RealCallDetai
     upsell: extractUpsell(report),
     dialect: extractDialect(report),
     complianceRisk: extractComplianceRisk(report),
-    roleMetrics: extractRoleMetrics(report),
+    roleMetrics,
     predictive: extractPredictive(report),
     unavailableAnalyzers: extractUnavailableAnalyzers(report),
     trust: extractTrustSurface(report),

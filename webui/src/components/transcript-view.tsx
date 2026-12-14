@@ -4,12 +4,59 @@ import * as React from "react";
 import { Fragment, useRef } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 
+import { Badge } from "@/components/ui/badge";
+import { getPhaseMeta, getRoleLabel } from "@/lib/coaching-labels";
+
 export interface TranscriptTurn {
   turnId?: string;
   speaker: string;
+  role?: "agent" | "customer" | "unknown";
+  phase?: string | null;
   text: string;
   start: number | null;
   end?: number | null;
+}
+
+function inferRole(turn: TranscriptTurn): "agent" | "customer" | "unknown" {
+  if (turn.role) return turn.role;
+  const low = turn.speaker.trim().toLowerCase();
+  if (low === "agent" || low === "telefonist") return "agent";
+  if (low === "kund" || low === "customer") return "customer";
+  return "unknown";
+}
+
+function TurnHeader({ turn }: { turn: TranscriptTurn }) {
+  const role = inferRole(turn);
+  const roleLabel = getRoleLabel(role);
+  const showRawSpeaker =
+    turn.speaker.trim().length > 0 &&
+    turn.speaker.trim().toLowerCase() !== roleLabel.toLowerCase() &&
+    !(role === "agent" && turn.speaker.trim().toLowerCase() === "agent");
+  const phaseMeta = turn.phase ? getPhaseMeta(turn.phase) : null;
+
+  return (
+    <div className="flex flex-wrap items-center gap-1.5">
+      <span
+        className={
+          role === "agent"
+            ? "text-xs font-semibold text-primary"
+            : role === "customer"
+              ? "text-xs font-semibold text-foreground/80"
+              : "text-xs font-medium text-warning"
+        }
+      >
+        {roleLabel}
+      </span>
+      {showRawSpeaker ? (
+        <span className="font-mono text-[10px] text-muted-foreground">({turn.speaker})</span>
+      ) : null}
+      {phaseMeta ? (
+        <Badge variant={phaseMeta.badgeVariant} className="h-4 px-1.5 py-0 text-[10px]">
+          {phaseMeta.label}
+        </Badge>
+      ) : null}
+    </div>
+  );
 }
 
 /**
@@ -17,7 +64,7 @@ export interface TranscriptTurn {
  *
  * Renders only the visible rows (+overscan) regardless of transcript length,
  * so calls with hundreds/thousands of turns stay smooth. Supports turn
- * anchoring and visual highlighting for coaching evidence links.
+ * anchoring, speaker role styling, phase pills, and highlighting.
  */
 export function TranscriptView({
   turns,
@@ -35,7 +82,7 @@ export function TranscriptView({
   const virtualizer = useVirtualizer({
     count: turns.length,
     getScrollElement: () => parentRef.current,
-    estimateSize: () => 64, // approx row height; measured rows override this
+    estimateSize: () => 68, // approx row height; measured rows override this
     overscan: 8,
   });
 
@@ -63,7 +110,7 @@ export function TranscriptView({
     <div
       ref={parentRef}
       data-call-id={callId}
-      className={`max-h-96 overflow-y-auto ${className ?? ""}`}
+      className={`max-h-[32rem] overflow-y-auto ${className ?? ""}`}
       aria-label="Transkript"
     >
       <div
@@ -78,6 +125,14 @@ export function TranscriptView({
           if (!turn) return null;
           const turnId = turn.turnId ?? `t${virtualItem.index + 1}`;
           const isActive = Boolean(activeTurnId && activeTurnId === turnId);
+          const role = inferRole(turn);
+          const roleBg = isActive
+            ? "rounded-md bg-primary/10 px-2 ring-2 ring-primary"
+            : role === "agent"
+              ? "rounded-md border-l-2 border-primary/40 bg-primary/[0.03] pl-2.5 pr-1"
+              : role === "unknown"
+                ? "rounded-md border-l-2 border-warning/50 pl-2.5 pr-1"
+                : "pl-1 pr-1";
           return (
             <div
               key={virtualItem.key}
@@ -95,9 +150,7 @@ export function TranscriptView({
                 width: "100%",
                 transform: `translateY(${virtualItem.start}px)`,
               }}
-              className={`flex gap-3 py-1.5 ${
-                isActive ? "rounded-md bg-primary/10 px-2 ring-2 ring-primary" : ""
-              }`}
+              className={`flex gap-3 py-1.5 ${roleBg}`}
             >
               <div className="flex w-16 shrink-0 flex-col items-start gap-0.5 tabular-nums">
                 <span className="font-mono text-[11px] font-medium text-muted-foreground">
@@ -109,16 +162,8 @@ export function TranscriptView({
                     : "—"}
                 </span>
               </div>
-              <div className="flex min-w-0 flex-col">
-                <span
-                  className={
-                    turn.speaker === "Agent" || turn.speaker === "Telefonist"
-                      ? "text-xs font-medium text-primary"
-                      : "text-xs font-medium text-muted-foreground"
-                  }
-                >
-                  {turn.speaker}
-                </span>
+              <div className="flex min-w-0 flex-col gap-0.5">
+                <TurnHeader turn={turn} />
                 <span className="text-sm">{turn.text}</span>
               </div>
             </div>
@@ -152,6 +197,7 @@ export function TranscriptList({
       {turns.map((turn, i) => {
         const turnId = turn.turnId ?? `t${i + 1}`;
         const isActive = Boolean(activeTurnId && activeTurnId === turnId);
+        const role = inferRole(turn);
         return (
           <Fragment key={turnId}>
             <div
@@ -161,7 +207,11 @@ export function TranscriptList({
               data-highlighted={isActive ? "true" : "false"}
               aria-current={isActive ? "true" : undefined}
               className={`flex gap-3 ${
-                isActive ? "rounded-md bg-primary/10 p-2 ring-2 ring-primary" : ""
+                isActive
+                  ? "rounded-md bg-primary/10 p-2 ring-2 ring-primary"
+                  : role === "agent"
+                    ? "rounded-md border-l-2 border-primary/40 bg-primary/[0.03] pl-2"
+                    : ""
               }`}
             >
               <div className="flex w-16 shrink-0 flex-col items-start gap-0.5 tabular-nums">
@@ -174,16 +224,8 @@ export function TranscriptList({
                     : "—"}
                 </span>
               </div>
-              <div className="flex min-w-0 flex-col">
-                <span
-                  className={
-                    turn.speaker === "Agent" || turn.speaker === "Telefonist"
-                      ? "text-xs font-medium text-primary"
-                      : "text-xs font-medium text-muted-foreground"
-                  }
-                >
-                  {turn.speaker}
-                </span>
+              <div className="flex min-w-0 flex-col gap-0.5">
+                <TurnHeader turn={turn} />
                 <span className="text-sm">{turn.text}</span>
               </div>
             </div>

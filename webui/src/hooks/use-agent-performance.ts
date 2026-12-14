@@ -30,6 +30,8 @@ export interface AgentPerformanceRow {
   /** Number of calls excluded by server attribution/range checks. */
   excludedCount: number;
   excludedByReason: Record<string, number>;
+  includedCallIds: string[];
+  byCallType: AgentHistoryPerformanceResponse["by_call_type"];
   /** True only when computed via GET /agents/{agent_id}/performance on verified calls. */
   verifiedHistory: boolean;
   selectionWarning?: string | null;
@@ -154,6 +156,8 @@ export function useAgentPerformance(
         trendReason: api?.trend_reason ?? null,
         excludedCount: api?.excluded_count ?? 0,
         excludedByReason: api?.excluded_by_reason ?? {},
+        includedCallIds: api?.included_call_ids ?? [],
+        byCallType: api?.by_call_type ?? {},
         verifiedHistory: true,
         source: api ? "api" : "local",
       };
@@ -180,6 +184,8 @@ export function useAgentPerformance(
         typeof api?.trend_reason === "string" ? api.trend_reason : "missing_occurred_at",
       excludedCount: 0,
       excludedByReason: {},
+      includedCallIds: [],
+      byCallType: {},
       verifiedHistory: Boolean(resp?.verified_history),
       selectionWarning:
         resp?.selection_warning ?? "submitted_selection_not_verified_history",

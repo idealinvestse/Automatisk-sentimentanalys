@@ -3,16 +3,29 @@
 import Link from "next/link";
 import { notFound, useParams, useSearchParams } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowLeft, CheckCircle2, XCircle, Quote, FileSearch } from "lucide-react";
+import {
+  ArrowLeft,
+  Quote,
+  FileSearch,
+  ShieldAlert,
+  PhoneOff,
+  Gauge,
+  Heart,
+  CheckCircle2,
+  TrendingUp,
+} from "lucide-react";
 import * as React from "react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
-import { Progress } from "@/components/ui/progress";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { EmptyState } from "@/components/empty-state";
 import { DegradedBanner } from "@/components/degraded-banner";
-import { EmotionTimelineChart } from "@/components/emotion-timeline-chart";
+import { CallCoachingTimeline } from "@/components/charts/call-coaching-timeline";
+import { AssessmentReviewPanel } from "@/components/coaching/assessment-review-panel";
+import { CallClosurePanel } from "@/components/coaching/call-closure-panel";
+import { ConversationControlPanel } from "@/components/coaching/conversation-control-panel";
 import { RiskBadge, SentimentBadge } from "@/components/status-badges";
 import { CallAlertsSection } from "@/components/call-alerts-section";
 import { LlmJudgePanel } from "@/components/llm-judge-panel";
@@ -39,7 +52,13 @@ import {
 } from "@/components/analyzer-cards";
 import { useDemoReports } from "@/hooks/use-demo-reports";
 import { apiClient, ApiError } from "@/lib/api/client";
-import { buildCallDetail } from "@/lib/real-data";
+import { buildCallDetail, getOverallSentiment } from "@/lib/real-data";
+import {
+  getApprovalBlockReasonLabel,
+  getClosureStatusMeta,
+  getEndingTypeLabel,
+  getResolutionStatusMeta,
+} from "@/lib/coaching-labels";
 import { hydrateServerCall, useCallsStore, type ServerCallDoc } from "@/lib/store/calls";
 import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -93,6 +112,17 @@ function CallDetailContent() {
   }
 
   const detail = realCall ? buildCallDetail(realCall) : null;
+  const overallSentiment = realCall ? getOverallSentiment(realCall.report) : null;
+  const selectTurn = React.useCallback(
+    (turnId: string) => {
+      setClickedTurn({ callId: params.id, turnId });
+      transcriptCardRef.current?.scrollIntoView({
+        behavior: "smooth",
+        block: "nearest",
+      });
+    },
+    [params.id],
+  );
   const displayAgent = realCall
     ? realCall.transcript.meta.agent_id ??
       (realCall.transcript.meta.agent && realCall.transcript.meta.agent !== "Okänd"
@@ -218,16 +248,243 @@ function CallDetailContent() {
             ) : null}
           </div>
 
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-            <div className="flex flex-col gap-4 lg:col-span-2">
+          {(() => {
+            const ending = detail.callClosure?.ending_type ?? detail.qa?.endingType ?? null;
+            const approvalBlocked = Boolean(detail.qa?.approvalBlocked);
+            const blockReasons = detail.qa?.approvalBlockReasons ?? [];
+            const abruptEnding = Boolean(ending && ending !== "normal");
+            if (!approvalBlocked && !abruptEnding) return null;
+            return (
+              <div className="flex flex-col gap-2">
+                {approvalBlocked ? (
+                  <div className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs">
+                    <ShieldAlert className="mt-0.5 size-4 shrink-0 text-destructive" />
+                    <div>
+                      <span className="font-semibold text-destructive">
+                        QA-godkännande blockerat:
+                      </span>{" "}
+                      <span>
+                        {blockReasons.length > 0
+                          ? blockReasons.map(getApprovalBlockReasonLabel).join(" · ")
+                          : "Kritiskt krav eller täckningskrav ej uppfyllt"}
+                      </span>
+                    </div>
+                  </div>
+                ) : null}
+                {abruptEnding && ending ? (
+                  <div className="flex items-center gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs">
+                    <PhoneOff className="size-4 shrink-0 text-warning" />
+                    <span className="font-medium">
+                      Avvikande avslut: {getEndingTypeLabel(ending)}
+                    </span>
+                  </div>
+                ) : null}
+              </div>
+            );
+          })()}
+
+          {/* Compact 4-KPI coaching summary strip */}
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+            <Card>
+              <CardContent className="flex flex-col gap-1 p-3.5">
+                <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                  <Gauge className="size-3.5" />
+                  QA &amp; Täckning
+                </span>
+                <span className="text-lg font-semibold tabular-nums">
+                  {detail.qa?.score !== null && detail.qa?.score !== undefined
+                    ? `${Math.round(detail.qa.score)}/100`
+                    : detail.qa?.partialScore !== null && detail.qa?.partialScore !== undefined
+                      ? `${Math.round(detail.qa.partialScore)}/100 (del)`
+                      : "Ej bedömbart"}
+                </span>
+                <span className="text-[11px] text-muted-foreground">
+                  {detail.qa?.coverage !== null && detail.qa?.coverage !== undefined
+                    ? `Täckning ${Math.round(detail.qa.coverage * 100)} %`
+                    : "Standardutvärdering"}
+                </span>
+              </CardContent>
+            </Card>
+            <Card>
+              <CardContent className="flex flex-col gap-1 p-3.5">
+                <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                  <Heart className="size-3.5" />
+                  Empati &amp; Lyssnande
+                </span>
+                <span className="text-lg font-semibold tabular-nums">
+                  {detail.empathy
+                    ? `${Math.round(detail.empathy.overall_empathy)}/100`
+                    : "Ej mätt"}
+                </span>
+                <span className="text-[11px] text-muted-foreground">
+                  {typeof detail.activeListening?.listening_score === "number"
+                    ? `Lyssnande ${Math.round(detail.activeListening.listening_score)}/100`
+                    : "Lyssnande ej bedömt"}
+                </span>
+              </CardContent>
+            </Card>
+            <Card>
+              <CardContent className="flex flex-col gap-1 p-3.5">
+                <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                  <CheckCircle2 className="size-3.5" />
+                  Avslut &amp; Lösning
+                </span>
+                <span className="text-sm font-semibold">
+                  {detail.callClosure
+                    ? getResolutionStatusMeta(detail.callClosure.resolution_status).label
+                    : detail.qa?.resolutionStatus
+                      ? getResolutionStatusMeta(detail.qa.resolutionStatus).label
+                      : detail.resolutionProbability?.resolution_status
+                        ? getResolutionStatusMeta(
+                            detail.resolutionProbability.resolution_status,
+                          ).label
+                        : "Ej bedömt"}
+                </span>
+                <span className="text-[11px] text-muted-foreground">
+                  {detail.callClosure
+                    ? getClosureStatusMeta(detail.callClosure.closure_status).label
+                    : detail.customerEffort
+                      ? `Kundinsats ${Math.round(detail.customerEffort.overall_ces)}/100`
+                      : "—"}
+                </span>
+              </CardContent>
+            </Card>
+            <Card>
+              <CardContent className="flex flex-col gap-1 p-3.5">
+                <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                  <TrendingUp className="size-3.5" />
+                  Sentiment &amp; Signaler
+                </span>
+                <span className="text-lg font-semibold tabular-nums">
+                  {overallSentiment ? `${Math.round(overallSentiment.score * 100)} %` : "—"}
+                </span>
+                <span className="text-[11px] text-muted-foreground">
+                  {detail.coachingV2
+                    ? `${detail.coachingV2.verified_llm_recommendations.length} verifierade råd · ${detail.coachingV2.conflicting_signals.length} konflikt`
+                    : `${detail.alerts.length} larm`}
+                </span>
+              </CardContent>
+            </Card>
+          </div>
+
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+            {/* Left primary coaching workspace */}
+            <div className="flex flex-col gap-4 lg:col-span-7">
+              <CallCoachingTimeline
+                emotionTimeline={detail.emotionTimeline}
+                transcript={detail.transcript}
+                conversationControl={detail.conversationControl}
+                trajectory={detail.trajectory}
+                endingType={detail.callClosure?.ending_type ?? detail.qa?.endingType ?? null}
+                onSelectTurn={selectTurn}
+              />
+
+              <CoachingCard
+                key={detail.callId}
+                coachingV2={detail.coachingV2}
+                coaching={detail.coaching}
+                callId={detail.callId}
+                onSelectTurn={(turnId) => selectTurn(turnId)}
+              />
+
+              <ConversationControlPanel
+                control={detail.conversationControl}
+                callId={detail.callId}
+                onSelectTurn={selectTurn}
+              />
+
+              <CallClosurePanel
+                closure={detail.callClosure}
+                callId={detail.callId}
+                onSelectTurn={selectTurn}
+              />
+
+              <LlmJudgePanel result={detail.llmJudge} />
+
+              {/* Fas 5: Analyzer cards — grouped with filter tabs; "Alla" default preserves direct E2E visibility */}
+              <div className="flex flex-col gap-4">
+                <h2 className="text-sm font-semibold tracking-tight text-muted-foreground">
+                  Analysdetaljer
+                </h2>
+                <Tabs defaultValue="all">
+                  <TabsList className="w-fit flex-wrap">
+                    <TabsTrigger value="all">Alla</TabsTrigger>
+                    <TabsTrigger value="emotions">Känslor &amp; Aspekter</TabsTrigger>
+                    <TabsTrigger value="agent">Telefonist &amp; Lyssnande</TabsTrigger>
+                    <TabsTrigger value="risk">Risk &amp; Efterlevnad</TabsTrigger>
+                  </TabsList>
+
+                  <TabsContent value="all">
+                    <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                      <EmotionCard emotion={detail.emotion} />
+                      <AspectCard
+                        aspects={detail.aspects}
+                        derivedSentiment={detail.derivedCallSentiment}
+                      />
+                      <TrajectoryCard trajectory={detail.trajectory} />
+                      <RootCauseCard rootCause={detail.rootCause} />
+                      <CustomerEffortCard effort={detail.customerEffort} />
+                      <ActiveListeningCard listening={detail.activeListening} />
+                      <EmpathyCard empathy={detail.empathy} />
+                      <ResolutionProbabilityCard resolution={detail.resolutionProbability} />
+                      <JourneyCard journey={detail.journey} />
+                      <UpsellCard upsell={detail.upsell} />
+                      <RoleMetricsCard role={detail.roleMetrics} />
+                      <PredictiveCard predictive={detail.predictive} />
+                      <ComplianceRiskCard compliance={detail.complianceRisk} />
+                      <DialectSensitivityCard dialect={detail.dialect} />
+                      <SummaryCard
+                        summary={(realCall?.report.summary as Record<string, unknown> | null) ?? null}
+                      />
+                    </div>
+                  </TabsContent>
+
+                  <TabsContent value="emotions">
+                    <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                      <EmotionCard emotion={detail.emotion} />
+                      <AspectCard
+                        aspects={detail.aspects}
+                        derivedSentiment={detail.derivedCallSentiment}
+                      />
+                      <TrajectoryCard trajectory={detail.trajectory} />
+                      <RootCauseCard rootCause={detail.rootCause} />
+                    </div>
+                  </TabsContent>
+
+                  <TabsContent value="agent">
+                    <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                      <CustomerEffortCard effort={detail.customerEffort} />
+                      <ActiveListeningCard listening={detail.activeListening} />
+                      <EmpathyCard empathy={detail.empathy} />
+                      <ResolutionProbabilityCard resolution={detail.resolutionProbability} />
+                      <JourneyCard journey={detail.journey} />
+                      <RoleMetricsCard role={detail.roleMetrics} />
+                    </div>
+                  </TabsContent>
+
+                  <TabsContent value="risk">
+                    <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                      <UpsellCard upsell={detail.upsell} />
+                      <PredictiveCard predictive={detail.predictive} />
+                      <ComplianceRiskCard compliance={detail.complianceRisk} />
+                      <DialectSensitivityCard dialect={detail.dialect} />
+                      <SummaryCard
+                        summary={(realCall?.report.summary as Record<string, unknown> | null) ?? null}
+                      />
+                    </div>
+                  </TabsContent>
+                </Tabs>
+              </div>
+            </div>
+
+            {/* Right anchored column: Transcript + QA v2 & Assessment Review + Attribution */}
+            <div className="flex flex-col gap-4 lg:col-span-5">
               <Card ref={transcriptCardRef}>
                 <CardHeader>
                   <CardTitle>Transkript</CardTitle>
-                  {detail.transcript.length > 50 && (
-                    <CardDescription>
-                      Virtualiserad vy · {detail.transcript.length} segment
-                    </CardDescription>
-                  )}
+                  <CardDescription>
+                    Roll- och fasmarkerade turer{detail.transcript.length > 50 ? ` · virtualiserad (${detail.transcript.length})` : ""}
+                  </CardDescription>
                 </CardHeader>
                 <CardContent>
                   <TranscriptView
@@ -239,67 +496,13 @@ function CallDetailContent() {
                 </CardContent>
               </Card>
 
-              <Card>
-                <CardHeader>
-                  <CardTitle>Känslotidslinje</CardTitle>
-                  <CardDescription>Sentiment över samtalets längd.</CardDescription>
-                </CardHeader>
-                <CardContent>
-                  {detail.emotionTimeline.length > 0 ? (
-                    <EmotionTimelineChart data={detail.emotionTimeline} />
-                  ) : (
-                    <p className="text-sm text-muted-foreground">
-                      Ingen sentimentdata att visa.
-                    </p>
-                  )}
-                </CardContent>
-              </Card>
+              <AssessmentReviewPanel
+                callId={detail.callId}
+                qa={detail.qa}
+                isServerCall={Boolean(remoteCall)}
+                onSelectTurn={selectTurn}
+              />
 
-              <LlmJudgePanel result={detail.llmJudge} />
-
-              {/* Fas 5: Analyzer cards — agent coaching + core analyzers */}
-              <div className="flex flex-col gap-4">
-                <h2 className="text-sm font-semibold tracking-tight text-muted-foreground">
-                  Analysdetaljer
-                </h2>
-                <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                  <EmotionCard emotion={detail.emotion} />
-                  <AspectCard
-                    aspects={detail.aspects}
-                    derivedSentiment={detail.derivedCallSentiment}
-                  />
-                  <TrajectoryCard trajectory={detail.trajectory} />
-                  <RootCauseCard rootCause={detail.rootCause} />
-                  <CoachingCard
-                    key={detail.callId}
-                    coachingV2={detail.coachingV2}
-                    coaching={detail.coaching}
-                    callId={detail.callId}
-                    className="md:col-span-2"
-                    onSelectTurn={(turnId) => {
-                      setClickedTurn({ callId: params.id, turnId });
-                      transcriptCardRef.current?.scrollIntoView({
-                        behavior: "smooth",
-                        block: "nearest",
-                      });
-                    }}
-                  />
-                  <CustomerEffortCard effort={detail.customerEffort} />
-                  <ActiveListeningCard listening={detail.activeListening} />
-                  <EmpathyCard empathy={detail.empathy} />
-                  <ResolutionProbabilityCard resolution={detail.resolutionProbability} />
-                  <JourneyCard journey={detail.journey} />
-                  <UpsellCard upsell={detail.upsell} />
-                  <RoleMetricsCard role={detail.roleMetrics} />
-                  <PredictiveCard predictive={detail.predictive} />
-                  <ComplianceRiskCard compliance={detail.complianceRisk} />
-                  <DialectSensitivityCard dialect={detail.dialect} />
-                  <SummaryCard summary={(realCall?.report.summary as Record<string, unknown> | null) ?? null} />
-                </div>
-              </div>
-            </div>
-
-            <div className="flex flex-col gap-4">
               {!params.id.startsWith("CALL-") ? (
                 <Card>
                   <CardHeader>
@@ -364,77 +567,6 @@ function CallDetailContent() {
               ) : null}
               <TrustSurfaceCard trust={detail.trust} />
               <UnavailableAnalyzersCard analyzers={detail.unavailableAnalyzers} />
-              {detail.qa && (
-                <Card>
-                  <CardHeader>
-                    <CardTitle>QA & Compliance</CardTitle>
-                  </CardHeader>
-                  <CardContent className="flex flex-col gap-4">
-                    <div className="grid grid-cols-2 gap-3">
-                      <div className="flex flex-col gap-1">
-                        <span className="text-xs text-muted-foreground">QA-poäng</span>
-                        <span className="text-2xl font-semibold">{detail.qa.score === null ? "-" : Math.round(detail.qa.score) + "/100"}</span>
-                      </div>
-                      <div className="flex flex-col gap-1">
-                        <span className="text-xs text-muted-foreground">Status</span>
-                        <Badge variant={detail.qa.passed === null ? "outline" : detail.qa.passed ? "success" : "destructive"} className="w-fit">
-                          {detail.qa.passed === null ? "Ej bedömbart" : detail.qa.passed ? "Godkänd" : "Underkänd"}
-                        </Badge>
-                      </div>
-                    </div>
-
-                    {detail.qa.complianceFlags.length > 0 ? (
-                      <div className="flex flex-col gap-1.5">
-                        <span className="text-xs font-medium text-muted-foreground">
-                          Compliance-flaggor
-                        </span>
-                        <div className="flex flex-wrap gap-1.5">
-                          {detail.qa.complianceFlags.map((flag) => (
-                            <Badge key={flag} variant="warning">
-                              {flag}
-                            </Badge>
-                          ))}
-                        </div>
-                      </div>
-                    ) : null}
-
-                    {detail.qa.criteria.length > 0 && (
-                      <div className="flex flex-col gap-3">
-                        <span className="text-xs font-medium text-muted-foreground">Kriterier</span>
-                        {detail.qa.criteria.map((c, i) => (
-                          <div key={i} className="flex flex-col gap-1">
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="flex items-center gap-1.5 text-sm">
-                                {c.passed === null ? null : c.passed ? (
-                                  <CheckCircle2 className="size-4 shrink-0 text-success" />
-                                ) : (
-                                  <XCircle className="size-4 shrink-0 text-destructive" />
-                                )}
-                                {c.criterion}
-                              </span>
-                              <span className="shrink-0 text-xs text-muted-foreground">
-                                {c.status === "not_applicable"
-                                  ? "Ej tillämpligt"
-                                  : c.score === null
-                                    ? "Ej bedömbart"
-                                    : Math.round(c.score)}
-                              </span>
-                            </div>
-                            {c.score !== null && <Progress
-                              value={c.score}
-                              indicatorClassName={c.passed ? "bg-success" : "bg-destructive"}
-                            />}
-                            {c.evidence && (
-                              <span className="text-xs text-muted-foreground">{c.evidence}</span>
-                            )}
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </CardContent>
-                </Card>
-              )}
-
               <CallAlertsSection alerts={detail.alerts} />
 
               {detail.evidenceQuotes.length > 0 && (

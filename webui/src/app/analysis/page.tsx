@@ -9,6 +9,8 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { EmptyState } from "@/components/empty-state";
+import { CallClosurePanel } from "@/components/coaching/call-closure-panel";
+import { ConversationControlPanel } from "@/components/coaching/conversation-control-panel";
 import {
   EmotionCard,
   AspectCard,
@@ -156,6 +158,19 @@ export default function AnalysisPage() {
             <DialectSensitivityCard dialect={detail.dialect} />
             <SummaryCard summary={(selectedCall.report.summary as Record<string, unknown> | null) ?? null} />
           </div>
+
+          {detail.conversationControl || detail.callClosure ? (
+            <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+              <ConversationControlPanel
+                control={detail.conversationControl}
+                callId={detail.callId}
+              />
+              <CallClosurePanel
+                closure={detail.callClosure}
+                callId={detail.callId}
+              />
+            </div>
+          ) : null}
         </>
       ) : !isLoading && !isError && reports.length > 0 ? (
         <Card>

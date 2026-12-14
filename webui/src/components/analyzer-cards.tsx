@@ -30,6 +30,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
+import { getCoachingRuleLabel, getFollowUpMetricLabel } from "@/lib/coaching-labels";
 import type {
   EmotionSegmentResult,
   AspectItem,
@@ -669,7 +670,10 @@ export function CoachingCard({
                       </div>
                       <div>
                         <span className="font-medium text-muted-foreground">Uppföljning: </span>
-                        <span className="font-mono">{rec.follow_up_metric}</span>
+                        <span>{getFollowUpMetricLabel(rec.follow_up_metric)}</span>{" "}
+                        <span className="font-mono text-[11px] text-muted-foreground">
+                          ({rec.follow_up_metric})
+                        </span>
                       </div>
                       {rec.alternative ? (
                         <div className="sm:col-span-2">
@@ -789,8 +793,11 @@ export function CoachingCard({
                     <div className="flex flex-wrap items-center gap-1.5">
                       <Badge variant="secondary">Regel</Badge>
                       <Badge variant={review.variant}>{review.label}</Badge>
-                      <span className="font-mono text-xs text-muted-foreground">
-                        {obs.rule_id}
+                      <span className="font-medium text-foreground">
+                        {getCoachingRuleLabel(obs.rule_id)}
+                      </span>
+                      <span className="font-mono text-[11px] text-muted-foreground">
+                        ({obs.rule_id})
                       </span>
                     </div>
                     <Badge variant={prio.variant}>{prio.label}</Badge>
@@ -892,8 +899,58 @@ export function CustomerEffortCard({ effort }: { effort: CustomerEffortResult | 
 // ActiveListeningCard — listening behaviors
 // ---------------------------------------------------------------------------
 
+function TalkBalanceBar({
+  segments,
+}: {
+  segments: Array<{ label: string; pct: number; colorClass: string }>;
+}) {
+  const valid = segments.filter((s) => Number.isFinite(s.pct) && s.pct > 0);
+  if (valid.length === 0) return null;
+  const total = valid.reduce((sum, s) => sum + s.pct, 0) || 1;
+  return (
+    <div className="flex flex-col gap-1.5" data-testid="talk-balance-bar">
+      <div className="flex h-3 w-full overflow-hidden rounded-full bg-muted">
+        {valid.map((seg) => (
+          <div
+            key={seg.label}
+            className={seg.colorClass}
+            style={{ width: `${Math.round((seg.pct / total) * 100)}%` }}
+            title={`${seg.label}: ${Math.round(seg.pct)}%`}
+          />
+        ))}
+      </div>
+      <div className="flex flex-wrap items-center gap-3 text-[11px] text-muted-foreground">
+        {valid.map((seg) => (
+          <span key={seg.label} className="inline-flex items-center gap-1">
+            <span className={`inline-block size-2 rounded-full ${seg.colorClass}`} />
+            {seg.label}: <strong className="text-foreground">{Math.round(seg.pct)}%</strong>
+          </span>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export function ActiveListeningCard({ listening }: { listening: ActiveListeningResult | null }) {
   if (!listening) return null;
+
+  const balanceEntries = Object.entries(listening.speaker_balance ?? {});
+  const balanceSegments = balanceEntries.map(([speaker, pct], idx) => {
+    const low = speaker.toLowerCase();
+    const isAgent = low.includes("agent") || low.includes("telefonist");
+    const isCustomer = low.includes("kund") || low.includes("customer");
+    return {
+      label: isAgent ? "Telefonist" : isCustomer ? "Kund" : speaker,
+      pct: pct <= 1 && pct > 0 ? pct * 100 : pct,
+      colorClass: isAgent
+        ? "bg-primary"
+        : isCustomer
+          ? "bg-success"
+          : idx === 0
+            ? "bg-primary"
+            : "bg-warning",
+    };
+  });
 
   return (
     <Card>
@@ -928,16 +985,10 @@ export function ActiveListeningCard({ listening }: { listening: ActiveListeningR
           </div>
         </div>
 
-        {Object.keys(listening.speaker_balance).length > 0 && (
-          <div className="flex flex-col gap-1">
+        {balanceEntries.length > 0 && (
+          <div className="flex flex-col gap-1.5">
             <span className="text-xs font-medium text-muted-foreground">Talbalans</span>
-            {Object.entries(listening.speaker_balance).map(([speaker, pct]) => (
-              <div key={speaker} className="flex items-center gap-2">
-                <span className="w-20 text-xs text-muted-foreground">{speaker}</span>
-                <Progress value={pct} className="flex-1" />
-                <span className="w-12 text-right text-xs">{pct.toFixed(0)}%</span>
-              </div>
-            ))}
+            <TalkBalanceBar segments={balanceSegments} />
           </div>
         )}
 
@@ -1269,9 +1320,43 @@ export function RoleMetricsCard({ role }: { role: RoleClassifierResult | null })
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
-        <div className="grid grid-cols-2 gap-3">
-          {role.talk_ratios && (
-            <>
+        {role.talk_ratios && (
+          <div className="flex flex-col gap-2">
+            <TalkBalanceBar
+              segments={[
+                {
+                  label: "Telefonist",
+                  pct:
+                    typeof role.talk_ratios.agent === "number"
+                      ? role.talk_ratios.agent <= 1
+                        ? role.talk_ratios.agent * 100
+                        : role.talk_ratios.agent
+                      : 0,
+                  colorClass: "bg-primary",
+                },
+                {
+                  label: "Kund",
+                  pct:
+                    typeof role.talk_ratios.customer === "number"
+                      ? role.talk_ratios.customer <= 1
+                        ? role.talk_ratios.customer * 100
+                        : role.talk_ratios.customer
+                      : 0,
+                  colorClass: "bg-success",
+                },
+                {
+                  label: "Okänd",
+                  pct:
+                    typeof role.talk_ratios.unknown === "number"
+                      ? role.talk_ratios.unknown <= 1
+                        ? role.talk_ratios.unknown * 100
+                        : role.talk_ratios.unknown
+                      : 0,
+                  colorClass: "bg-warning",
+                },
+              ]}
+            />
+            <div className="grid grid-cols-2 gap-3">
               <div className="flex flex-col gap-1">
                 <span className="text-xs text-muted-foreground">Agent talandel</span>
                 <span className="text-sm font-medium">
@@ -1288,9 +1373,9 @@ export function RoleMetricsCard({ role }: { role: RoleClassifierResult | null })
                     : "Ej bedömbart"}
                 </span>
               </div>
-            </>
-          )}
-        </div>
+            </div>
+          </div>
+        )}
 
         <div className="grid grid-cols-3 gap-3">
           <div className="flex flex-col gap-1">

@@ -103,6 +103,23 @@ export async function stubDashboardApi(page: Page): Promise<void> {
       body: JSON.stringify({ detail: "Call not found", error_code: "not_found" }),
     }),
   );
+  await page.route("**/api/backend/coaching/plans", (r) => {
+    if (r.request().method() === "GET") {
+      return r.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ plans: [], count: 0 }),
+      });
+    }
+    return r.fulfill({ status: 200, contentType: "application/json", body: "{}" });
+  });
+  await page.route("**/api/backend/coaching/plans?*", (r) =>
+    r.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ plans: [], count: 0 }),
+    }),
+  );
   await page.route("**/agents/*/performance*", (r) =>
     r.fulfill({
       status: 200,
