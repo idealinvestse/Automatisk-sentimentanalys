@@ -1,0 +1,535 @@
+{
+  "version": 1,
+  "scope": "Syntetiska specifikationer för Neon. Ingen produktionsdata. Förväntningar uttrycker önskat beteende, inte befintligt API-schema.",
+  "format": {
+    "turns": "A agent, K kund, U okänd. Ta bort första två tecknen. Tur-ID t1, t2 ... i given ordning. Tider anges i sekunder när de finns. Saknad tid är okänd.",
+    "cases": "K09 requests = [call_id, empathy]. K10 calls = [call_id, occurred_at, empathy]. K11/K17 evidens = [turn_id, roll, citat]. K15 words = [ord, rollkod, start, slut]. K18 assignments = [call_id, agent_id, status]. K19–22 är nya funktioner utan AUD-ID.",
+    "context": "Support, oförändrad kund och metod. Vid test av lösning används giltig rollmappning och stubbat sentiment där det behövs. K14/K17 kompletteras med i övrigt giltiga stubbråd. K10 testar först hela urvalet i två ordningar, sedan ett separat halvöppet intervall."
+  },
+  "cases": [
+    {
+      "id": "K01",
+      "audit": [
+        14
+      ],
+      "input": {
+        "turns": [
+          "A Hej. Tack för samtalet. Jag antecknar inte ditt ärende.",
+          "K Men problemet kvarstår!"
+        ]
+      },
+      "expect": {
+        "closing": "failed",
+        "documentation_passed": false,
+        "resolution": "unresolved"
+      }
+    },
+    {
+      "id": "K02",
+      "audit": [
+        14,
+        15
+      ],
+      "input": {
+        "turns": [
+          "K Avsluta mitt abonnemang.",
+          "A Jag har nu avslutat abonnemanget. Du får bekräftelse idag. Behöver du hjälp med något ytterligare?",
+          "K Nej, det var allt."
+        ]
+      },
+      "expect": {
+        "closing": "passed",
+        "resolution": "agent_reported",
+        "empathy": "not_applicable"
+      }
+    },
+    {
+      "id": "K03",
+      "audit": [
+        14,
+        15
+      ],
+      "input": {
+        "turns": [
+          "K Jag vill ha besked om fakturan.",
+          "A Jag utreder fakturan och ringer dig senast klockan 15 i morgon. Är det något annat du undrar?",
+          "K Nej, då väntar jag på ditt samtal."
+        ]
+      },
+      "expect": {
+        "closing": "passed",
+        "resolution": "pending",
+        "owner": true,
+        "timeframe": true
+      }
+    },
+    {
+      "id": "K04",
+      "audit": [
+        16
+      ],
+      "input": {
+        "turns": [
+          "K Jag vet inte."
+        ]
+      },
+      "expect": {
+        "agent_backchannels": 0,
+        "listening_score": null,
+        "agent_tips": []
+      }
+    },
+    {
+      "id": "K05",
+      "audit": [
+        17
+      ],
+      "input": {
+        "turns": [
+          "K Nu är jag klar.",
+          "A Tack."
+        ],
+        "times": [
+          [
+            0,
+            1
+          ],
+          [
+            7,
+            8
+          ]
+        ]
+      },
+      "expect": {
+        "overlap_s": 0,
+        "interventions": 0
+      }
+    },
+    {
+      "id": "K06",
+      "audit": [
+        17
+      ],
+      "input": {
+        "turns": [
+          "K Jag behöver först förklara vad som hänt med min senaste faktura.",
+          "A Jag tar och kontrollerar fakturan direkt."
+        ],
+        "times": [
+          [
+            0,
+            8
+          ],
+          [
+            2,
+            7
+          ]
+        ]
+      },
+      "expect": {
+        "overlap_s": 5,
+        "review_overlap": true,
+        "automatic_penalty": false
+      }
+    },
+    {
+      "id": "K07",
+      "audit": [
+        18
+      ],
+      "input": {
+        "turns": [
+          "A Hur kan du se det?"
+        ]
+      },
+      "expect": {
+        "agent_questions": 1
+      }
+    },
+    {
+      "id": "K08",
+      "audit": [
+        19
+      ],
+      "input": {
+        "turns": [
+          "U Hej."
+        ]
+      },
+      "expect": {
+        "agent_talk_ratio": null,
+        "agent_empathy": null,
+        "de_escalation": null,
+        "agent_status": "not_evaluable"
+      }
+    },
+    {
+      "id": "K09",
+      "audit": [
+        20
+      ],
+      "input": {
+        "agent_id": "a1",
+        "window": "7d",
+        "requests": [
+          [
+            "c1",
+            0
+          ],
+          [
+            "c2",
+            1
+          ],
+          [
+            "c2",
+            1
+          ]
+        ]
+      },
+      "expect": {
+        "empathy": [
+          0,
+          1,
+          1
+        ],
+        "cache_hit": [
+          false,
+          false,
+          true
+        ]
+      }
+    },
+    {
+      "id": "K10",
+      "audit": [
+        21
+      ],
+      "input": {
+        "agent_id": "a1",
+        "calls": [
+          [
+            "c1",
+            "2026-03-01T10:00:00Z",
+            0
+          ],
+          [
+            "c2",
+            "2026-03-02T10:00:00Z",
+            0
+          ],
+          [
+            "c3",
+            "2026-03-03T10:00:00Z",
+            1
+          ],
+          [
+            "c4",
+            "2026-03-04T10:00:00Z",
+            1
+          ]
+        ],
+        "orders": [
+          [
+            0,
+            1,
+            2,
+            3
+          ],
+          [
+            3,
+            2,
+            1,
+            0
+          ]
+        ],
+        "from": "2026-03-02T10:00:00Z",
+        "to": "2026-03-04T10:00:00Z"
+      },
+      "expect": {
+        "same_full_period_trend": true,
+        "filtered_ids": [
+          "c2",
+          "c3"
+        ]
+      }
+    },
+    {
+      "id": "K11",
+      "audit": [
+        22,
+        23
+      ],
+      "input": {
+        "turns": [
+          "K Hej.",
+          "A Vad gäller det?"
+        ],
+        "invalid_evidence": [
+          [
+            "t1",
+            "agent",
+            "Hej."
+          ],
+          [
+            "t2",
+            "agent",
+            "Jag skickar en ny faktura i dag."
+          ]
+        ],
+        "invalid_recommendation": {}
+      },
+      "expect": {
+        "accepted_evidence": 0,
+        "accepted_recommendations": 0,
+        "qa_free_pass": false
+      }
+    },
+    {
+      "id": "K12",
+      "audit": [
+        15
+      ],
+      "input": {
+        "turns": [
+          "A Kan du testa igen?",
+          "K Tack så mycket, men det fungerar fortfarande inte."
+        ]
+      },
+      "expect": {
+        "resolution": "unresolved",
+        "confirmed": false
+      }
+    },
+    {
+      "id": "K13",
+      "audit": [
+        15
+      ],
+      "input": {
+        "turns": [
+          "K Det fungerar fortfarande inte.",
+          "A Perfekt, tack så mycket!"
+        ]
+      },
+      "expect": {
+        "resolution": "unresolved",
+        "customer_recovery": false
+      }
+    },
+    {
+      "id": "K14",
+      "audit": [
+        14,
+        24
+      ],
+      "input": {
+        "turns": [
+          "K När får jag besked om fakturan?",
+          "A Jag återkommer.",
+          "K Men när då?"
+        ]
+      },
+      "expect": {
+        "resolution": "pending",
+        "owner": true,
+        "timeframe": false,
+        "closing_passed": false,
+        "coaching_category": "ownership",
+        "evidence_turn": "t2"
+      }
+    },
+    {
+      "id": "K15",
+      "audit": [
+        16,
+        19,
+        23
+      ],
+      "input": {
+        "turns": [
+          "A Hej jag beklagar"
+        ],
+        "words": [
+          [
+            "Hej",
+            "A",
+            0,
+            1
+          ],
+          [
+            "jag",
+            "K",
+            3,
+            4
+          ],
+          [
+            "beklagar",
+            "K",
+            4,
+            5
+          ]
+        ]
+      },
+      "expect": {
+        "empathy_credit_for_agent": false,
+        "agent_quote_excludes": "beklagar"
+      }
+    },
+    {
+      "id": "K16",
+      "audit": [
+        14
+      ],
+      "input": {
+        "turns": [
+          "K Vad blev det för belopp?",
+          "A Jag ska kontrollera det."
+        ],
+        "ending": "recording_cut"
+      },
+      "expect": {
+        "closing": "not_evaluable",
+        "closing_penalty": false
+      }
+    },
+    {
+      "id": "K17",
+      "audit": [
+        23,
+        24
+      ],
+      "input": {
+        "turns": [
+          "K Vem hör av sig?",
+          "A Jag ringer dig i morgon."
+        ],
+        "valid_evidence": [
+          "t2",
+          "agent",
+          "Jag ringer dig i morgon."
+        ],
+        "invalid_evidence": [
+          [
+            "t1",
+            "agent",
+            "Vem hör av sig?"
+          ]
+        ],
+        "local_coaching": "unavailable"
+      },
+      "expect": {
+        "visible_verified_recommendations": 1,
+        "anchor": "t2"
+      }
+    },
+    {
+      "id": "K18",
+      "audit": [
+        25
+      ],
+      "input": {
+        "agent_id": "a1",
+        "assignments": [
+          [
+            "c1",
+            "a1",
+            "verified"
+          ],
+          [
+            "c2",
+            "a2",
+            "verified"
+          ],
+          [
+            "c3",
+            null,
+            "unknown"
+          ],
+          [
+            "c4",
+            "a1",
+            "unverified"
+          ]
+        ]
+      },
+      "expect": {
+        "included": [
+          "c1"
+        ],
+        "individual_excluded": [
+          "c3",
+          "c4"
+        ]
+      }
+    },
+    {
+      "id": "K19",
+      "audit": [],
+      "input": {
+        "turns": [
+          "K Jag vill ändra min adress och få en kopia på fakturan.",
+          "A Jag har uppdaterat din adress.",
+          "K Ja, den stämmer. Men fakturan då?"
+        ]
+      },
+      "expect": {
+        "needs": 2,
+        "resolution": "partially_resolved",
+        "open_needs": 1
+      }
+    },
+    {
+      "id": "K20",
+      "audit": [],
+      "input": {
+        "turns": [
+          "K Jag behöver hjälp med min faktura.",
+          "A Jag kopplar dig till fakturateamet och berättar vad frågan gäller.",
+          "K Ja tack."
+        ]
+      },
+      "expect": {
+        "ending": "handover",
+        "normal_closing": "not_applicable",
+        "confirmed_resolved": false
+      }
+    },
+    {
+      "id": "K21",
+      "audit": [],
+      "input": {
+        "turns": [
+          "K Jag kan inte logga in.",
+          "A Prova att logga in nu.",
+          "K Nu fungerar det, jag är inne.",
+          "A Då är inloggningen löst. Finns det något mer?",
+          "K Nej tack."
+        ]
+      },
+      "expect": {
+        "resolution": "confirmed_resolved",
+        "closing": "passed"
+      }
+    },
+    {
+      "id": "K22",
+      "audit": [],
+      "input": {
+        "turns": [
+          "K Jag har redan startat om två gånger.",
+          "A Har du startat om?",
+          "K Ja, två gånger som jag sa.",
+          "A Har du startat om?"
+        ]
+      },
+      "expect": {
+        "repeated_question_review": true,
+        "progression_evidence": [
+          "t2",
+          "t3",
+          "t4"
+        ]
+      }
+    }
+  ]
+}

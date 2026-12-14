@@ -52,7 +52,9 @@ def resolve_reports(
         if not reanalyze:
             cached = cache.get(key)
             if cached is not None:
-                payload = {k: v for k, v in cached.items() if k not in ("computed_at", "ttl")}
+                payload = {
+                    k: v for k, v in cached.items() if k not in ("computed_at", "ttl", "_cache_key")
+                }
                 reports.append(CallAnalysisReport.from_dict(payload))
                 cache_hits += 1
                 continue

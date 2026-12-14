@@ -4,6 +4,8 @@ import { useQueries } from "@tanstack/react-query";
 
 import { apiClient, type AgentPerformanceResponse } from "@/lib/api/client";
 import type { RealCall } from "@/lib/real-data";
+import { buildCallSelectionKey } from "@/lib/selection-key";
+import { useCallsStore } from "@/lib/store/calls";
 import { summarizeAgents, type CallRow } from "@/lib/mock-data";
 
 export interface AgentPerformanceRow {
@@ -33,19 +35,21 @@ export interface AgentPerformanceRow {
  * degrades gracefully to "local" (no empathy data) if that call fails.
  */
 export function useAgentPerformance(calls: CallRow[], reports: RealCall[]) {
+  const callsRevision = useCallsStore((state) => state.revision);
   const localSummaries = summarizeAgents(calls);
   const agentIds = localSummaries.map((s) => s.agent);
 
   const queries = useQueries({
     queries: agentIds.map((agentId) => {
-      const segmentsList = reports
-        .filter((r) => r.transcript.meta.agent === agentId)
-        .map((r) => r.transcript.segments);
+      const agentReports = reports.filter((r) => r.transcript.meta.agent === agentId);
+      const segmentsList = agentReports.map((r) => r.transcript.segments);
+      const selection = buildCallSelectionKey(agentReports, { agentId, window: "7d" });
       return {
-        queryKey: ["agent_performance", agentId, segmentsList.length],
+        queryKey: ["agent_performance", "v2", agentId, selection.key, callsRevision],
         queryFn: () => apiClient.getAgentPerformance<AgentPerformanceResponse>(agentId, segmentsList),
         enabled: segmentsList.length > 0,
-        staleTime: 5 * 60_000,
+        staleTime: selection.stable ? 5 * 60_000 : 0,
+        gcTime: selection.stable ? 5 * 60_000 : 0,
         retry: 1,
       };
     }),

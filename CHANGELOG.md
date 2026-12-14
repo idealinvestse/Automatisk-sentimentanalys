@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **Stabilisering AUD-20 / PR 01 (innehållsaddresserad aggregatcache & baslinje)** – `precompute_agent_aggregates` och `precompute_hot_topics` (`src/caching.py`) använder nu versionsmärkta `v2`-nycklar med kanonisk SHA-256-hash över rapportinnehåll, identiteter, kundkontext, tidsfönster, metodversion och config-fingeravtryck (utan råtext/PII i nyckeln) i stället för enbart antal rapporter. `reanalyze=True` på `/agent_performance/{agent_id}` och `/insights/hot_topics` förnyar nu även aggregatcachen, och legitima nollvärden (`0`/`0.0`) bevaras. WebUI-klienten (`webui/src/lib/selection-key.ts`, `use-agent-performance.ts`, `use-hot-topics.ts`, `calls.ts`, `query-provider.tsx`) använder stabilt urvalsfingeravtryck + store-revisionsinvalidering. Lade till parametriserad testsvit och integritetssäker baslinjekörning (`tests/test_neon_coaching_cases.py`, `scripts/neon_coaching_baseline.py`) för `docs/NEON_COACHING_CASES.json`, samt åtgärdade `app.state`-återställningen i `tests/test_analysis_jobs_api.py`.
 - Mask sensitive data in word metadata and redaction events. Preserve speaker support across serialization.
 - Unassigned speech stays UNKNOWN. QA now reports coverage and excludes unevaluable criteria from scoring and dashboard averages.
 - Add local paired diarization evaluation with fixed roles and explicit backend failure reporting.

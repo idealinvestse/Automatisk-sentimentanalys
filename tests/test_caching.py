@@ -161,6 +161,168 @@ class TestPrecomputeHelpers:
         result = precompute_hot_topics([{"segments": [{"text": "faktura"}]}])
         assert "hot_topics" in result
 
+    def test_equal_length_different_agent_reports_do_not_collide(self, cache):
+        from src.llm.schemas import AgentMetrics, CallAgentPerformance, CustomerMetrics
+
+        def _make_report(empathy: float) -> dict:
+            perf = CallAgentPerformance(
+                agent=AgentMetrics(
+                    talk_ratio=0.5,
+                    talk_listen_ratio=1.0,
+                    question_density=0.0,
+                    lexical_formality=0.5,
+                    sentiment_variance=0.0,
+                    empathy_score=empathy,
+                    de_escalation_effectiveness=0.0,
+                    compliance_flags=[],
+                    num_agent_turns=1,
+                ),
+                customer=CustomerMetrics(talk_ratio=0.5),
+            )
+            return {"agent_performance": perf.model_dump()}
+
+        r_zero = precompute_agent_aggregates(
+            [_make_report(0.0)], cache=cache, agent_id="a1", window="7d"
+        )
+        r_one = precompute_agent_aggregates(
+            [_make_report(1.0)], cache=cache, agent_id="a1", window="7d"
+        )
+        assert r_zero["cache_hit"] is False
+        assert r_one["cache_hit"] is False
+        assert r_zero["averages"]["empathy_score"] == 0.0
+        assert r_one["averages"]["empathy_score"] == 1.0
+
+    def test_agent_cache_separates_customer_method_config_time_and_reanalyze(self, cache):
+        from src.agent_performance import compute_call_agent_performance
+
+        segments = [{"start": 0, "end": 2, "text": "Hej välkommen.", "speaker": "A"}]
+        perf = compute_call_agent_performance(segments, role_map={"A": "agent"})
+        reports = [{"call_id": "c1", "agent_performance": perf.model_dump()}]
+
+        base = precompute_agent_aggregates(
+            reports,
+            cache=cache,
+            agent_id="a1",
+            customer_id="cust-a",
+            method_version="m1",
+            config_fingerprint="cfg-1",
+            time_range=("2026-03-01", "2026-03-08"),
+        )
+        assert base["cache_hit"] is False
+
+        hit = precompute_agent_aggregates(
+            reports,
+            cache=cache,
+            agent_id="a1",
+            customer_id="cust-a",
+            method_version="m1",
+            config_fingerprint="cfg-1",
+            time_range=("2026-03-01", "2026-03-08"),
+        )
+        assert hit["cache_hit"] is True
+
+        diff_cust = precompute_agent_aggregates(
+            reports,
+            cache=cache,
+            agent_id="a1",
+            customer_id="cust-b",
+            method_version="m1",
+            config_fingerprint="cfg-1",
+            time_range=("2026-03-01", "2026-03-08"),
+        )
+        diff_method = precompute_agent_aggregates(
+            reports,
+            cache=cache,
+            agent_id="a1",
+            customer_id="cust-a",
+            method_version="m2",
+            config_fingerprint="cfg-1",
+            time_range=("2026-03-01", "2026-03-08"),
+        )
+        diff_cfg = precompute_agent_aggregates(
+            reports,
+            cache=cache,
+            agent_id="a1",
+            customer_id="cust-a",
+            method_version="m1",
+            config_fingerprint="cfg-2",
+            time_range=("2026-03-01", "2026-03-08"),
+        )
+        diff_time = precompute_agent_aggregates(
+            reports,
+            cache=cache,
+            agent_id="a1",
+            customer_id="cust-a",
+            method_version="m1",
+            config_fingerprint="cfg-1",
+            time_range=("2026-03-02", "2026-03-09"),
+        )
+        refreshed = precompute_agent_aggregates(
+            reports,
+            cache=cache,
+            agent_id="a1",
+            customer_id="cust-a",
+            method_version="m1",
+            config_fingerprint="cfg-1",
+            time_range=("2026-03-01", "2026-03-08"),
+            reanalyze=True,
+        )
+        deleted_subset = precompute_agent_aggregates(
+            [],
+            cache=cache,
+            agent_id="a1",
+            customer_id="cust-a",
+            method_version="m1",
+            config_fingerprint="cfg-1",
+            time_range=("2026-03-01", "2026-03-08"),
+        )
+
+        assert diff_cust["cache_hit"] is False
+        assert diff_method["cache_hit"] is False
+        assert diff_cfg["cache_hit"] is False
+        assert diff_time["cache_hit"] is False
+        assert refreshed["cache_hit"] is False
+        assert deleted_subset["cache_hit"] is False
+
+    def test_hot_topics_equal_length_different_reports_miss_and_reanalyze(self, cache, monkeypatch):
+        monkeypatch.setattr(
+            "src.insights_aggregator.InsightsAggregator.aggregate",
+            lambda self, reports: MagicMock(
+                model_dump=lambda: {
+                    "hot_topics": [{"topic": reports[0]["segments"][0]["text"]}],
+                    "meta": {},
+                }
+            ),
+        )
+        r1 = precompute_hot_topics([{"segments": [{"text": "faktura"}]}], cache=cache)
+        r2 = precompute_hot_topics([{"segments": [{"text": "avbrott"}]}], cache=cache)
+        r3 = precompute_hot_topics([{"segments": [{"text": "avbrott"}]}], cache=cache)
+        r4 = precompute_hot_topics(
+            [{"segments": [{"text": "avbrott"}]}], cache=cache, reanalyze=True
+        )
+        assert r1["cache_hit"] is False
+        assert r2["cache_hit"] is False
+        assert r1["hot_topics"] != r2["hot_topics"]
+        assert r3["cache_hit"] is True
+        assert r4["cache_hit"] is False
+
+    def test_v2_ignores_legacy_v1_key_and_keeps_pii_out_of_keys(self, cache):
+        from src.agent_performance import compute_call_agent_performance
+
+        cache.set("agent:a1:7d:1", {"call_count": 999, "averages": {"empathy_score": 0.99}})
+        pii_sentinel = "19850101-1234"
+        segments = [{"start": 0, "end": 2, "text": f"Personnummer {pii_sentinel}", "speaker": "C"}]
+        perf = compute_call_agent_performance(segments, role_map={"C": "customer"})
+        reports = [{"segments": segments, "agent_performance": perf.model_dump()}]
+        res = precompute_agent_aggregates(reports, cache=cache, agent_id="a1", window="7d")
+        assert res["cache_hit"] is False
+        assert res["call_count"] == 1
+
+        for path in cache.cache_dir.glob("*.json"):
+            content = path.read_text(encoding="utf-8")
+            assert pii_sentinel not in content
+            assert pii_sentinel not in path.name
+
 
 class TestAggregateCacheEdgeCases:
     def test_get_returns_none_for_corrupt_file(self, cache):

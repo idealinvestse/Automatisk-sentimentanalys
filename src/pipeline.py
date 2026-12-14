@@ -820,34 +820,56 @@ class CallAnalysisPipeline:
         agent_id: str,
         reports: list[CallAnalysisReport],
         window: str = "7d",
+        *,
+        reanalyze: bool = False,
+        time_range: dict[str, Any] | tuple[str | None, str | None] | str | None = None,
+        method_version: str | None = None,
     ) -> dict[str, Any]:
         """Pre-computed + cached agent metrics (Fas 4.5.1).
 
-        Uses general AggregateCache (file/Redis). Invalidation: new calls for this agent
-        should call self.cache.invalidate(f"agent:{agent_id}") or use time-bucketed keys.
-
-        Example (dashboard):
-            metrics = pipe.get_cached_agent_performance("Agent-5", recent_reports)
-            # fast even if 10000 calls in reports
+        Uses general AggregateCache (file/Redis). Content-addressed keys isolate
+        selections by input reports, customer context, window/time range,
+        configuration fingerprint, and method version.
         """
-        from .caching import precompute_agent_aggregates
+        from .caching import DEFAULT_AGENT_METHOD_VERSION, precompute_agent_aggregates
 
         return precompute_agent_aggregates(
-            reports, cache=self.cache, agent_id=agent_id, window=window
+            reports,
+            cache=self.cache,
+            agent_id=agent_id,
+            window=window,
+            customer_id=getattr(self, "customer_id", None),
+            time_range=time_range,
+            method_version=method_version or DEFAULT_AGENT_METHOD_VERSION,
+            config_fingerprint=getattr(self, "config_fingerprint", None),
+            reanalyze=reanalyze,
         )
 
     def get_cached_hot_topics(
         self,
         reports: list[CallAnalysisReport],
         window: str = "7d",
+        *,
+        reanalyze: bool = False,
+        time_range: dict[str, Any] | tuple[str | None, str | None] | str | None = None,
+        method_version: str | None = None,
     ) -> dict[str, Any]:
         """Pre-computed + cached hot topics/trends (Fas 4.5.1).
 
         Smart invalidation strategy documented in src/caching.py.
         """
-        from .caching import precompute_hot_topics
+        from .caching import DEFAULT_HOT_TOPICS_METHOD_VERSION, precompute_hot_topics
 
-        return precompute_hot_topics(reports, cache=self.cache, window=window)
+        return precompute_hot_topics(
+            reports,
+            cache=self.cache,
+            window=window,
+            customer_id=getattr(self, "customer_id", None),
+            time_range=time_range,
+            method_version=method_version or DEFAULT_HOT_TOPICS_METHOD_VERSION,
+            config_fingerprint=getattr(self, "config_fingerprint", None),
+            reanalyze=reanalyze,
+        )
 
     def invalidate_aggregate_cache(self, prefix: str):
         """Explicit invalidation hook (call on new call data for agent or scheduled)."""

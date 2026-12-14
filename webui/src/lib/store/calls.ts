@@ -8,7 +8,9 @@ import type { RealCall } from "@/lib/real-data";
 interface CallsState {
   /** Real transcribed calls (local cache; synced to server when API is reachable) */
   realCalls: RealCall[];
-  /** Add a new real call to the registry */
+  /** Monotonic local mutation revision used to invalidate selection/aggregate caches. */
+  revision: number;
+  /** Add or replace a real call in the registry */
   addRealCall: (call: RealCall) => void;
   /** Remove a call from the registry */
   removeRealCall: (id: string) => void;
@@ -39,23 +41,31 @@ export const useCallsStore = create<CallsState>()(
   persist(
     (set, get) => ({
       realCalls: [],
+      revision: 0,
       addRealCall: (call) => {
         set((state) => {
-          const exists = state.realCalls.some((c) => c.transcript.id === call.transcript.id);
-          if (exists) return state;
-          return { realCalls: [call, ...state.realCalls] };
+          const remaining = state.realCalls.filter((c) => c.transcript.id !== call.transcript.id);
+          return {
+            realCalls: [call, ...remaining],
+            revision: state.revision + 1,
+          };
         });
         persistToServer(call);
       },
       removeRealCall: (id) => {
         set((state) => ({
           realCalls: state.realCalls.filter((c) => c.transcript.id !== id),
+          revision: state.revision + 1,
         }));
         void apiClient.deleteCall(id).catch((err) => {
           notifyApiError(err, "Kunde inte ta bort samtalet på servern");
         });
       },
-      clearRealCalls: () => set({ realCalls: [] }),
+      clearRealCalls: () =>
+        set((state) => ({
+          realCalls: [],
+          revision: state.revision + 1,
+        })),
       syncFromServer: async () => {
         try {
           const res = await apiClient.listCalls<{
@@ -74,7 +84,10 @@ export const useCallsStore = create<CallsState>()(
           if (remote.length === 0) {
             // A successful empty response means the server history is empty;
             // do not keep deleted calls alive solely in localStorage.
-            set({ realCalls: [] });
+            set((state) => ({
+              realCalls: [],
+              revision: state.revision + 1,
+            }));
             return;
           }
           const local = get().realCalls;
@@ -83,7 +96,10 @@ export const useCallsStore = create<CallsState>()(
           for (const call of [...local, ...remote]) {
             byId.set(call.transcript.id, call);
           }
-          set({ realCalls: [...byId.values()] });
+          set((state) => ({
+            realCalls: [...byId.values()],
+            revision: state.revision + 1,
+          }));
         } catch {
           /* ignore — keep local cache */
         }
@@ -92,6 +108,7 @@ export const useCallsStore = create<CallsState>()(
     {
       name: "sentiment-calls-storage",
       version: 2,
+      partialize: (state) => ({ realCalls: state.realCalls }),
     },
   ),
 );

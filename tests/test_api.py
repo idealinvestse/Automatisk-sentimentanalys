@@ -221,6 +221,28 @@ def test_hot_topics_endpoint(monkeypatch):
         assert "hot_topics" in r.json()
 
 
+def test_reanalyze_flag_forwarded_to_aggregate_caches():
+    with patch("src.api.dependencies.CallAnalysisPipeline") as mock_pipe:
+        inst = mock_pipe.return_value
+        inst.analyze_segments.return_value = MagicMock()
+        inst.get_cached_agent_performance.return_value = {"call_count": 1, "cache_hit": False}
+        inst.get_cached_hot_topics.return_value = {"hot_topics": [], "meta": {}, "cache_hit": False}
+
+        r1 = client.post(
+            "/agent_performance/Agent-1",
+            json={"segments_list": [[{"text": "Hej"}]], "agent_id": "Agent-1", "reanalyze": True},
+        )
+        assert r1.status_code == 200
+        assert inst.get_cached_agent_performance.call_args.kwargs["reanalyze"] is True
+
+        r2 = client.post(
+            "/insights/hot_topics",
+            json={"segments_list": [[{"text": "faktura"}]], "reanalyze": True},
+        )
+        assert r2.status_code == 200
+        assert inst.get_cached_hot_topics.call_args.kwargs["reanalyze"] is True
+
+
 def test_qa_score_endpoint(monkeypatch):
     fake_qa = {"overall_qa_score": 85, "passed": True}
     fake_report = MagicMock()

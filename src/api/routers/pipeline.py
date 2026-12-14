@@ -554,7 +554,11 @@ async def get_agent_performance(
         reports, _ = await asyncio.to_thread(
             resolve_reports, pipe, req.segments_list, reanalyze=req.reanalyze
         )
-        metrics = dict(pipe.get_cached_agent_performance(agent_id, reports, window=req.window))
+        metrics = dict(
+            pipe.get_cached_agent_performance(
+                agent_id, reports, window=req.window, reanalyze=req.reanalyze
+            )
+        )
         cached = bool(metrics.pop("cache_hit", False))
         return AgentPerformanceResponse(
             agent_id=agent_id,
@@ -607,7 +611,9 @@ async def get_hot_topics(
         reports, _ = await asyncio.to_thread(
             resolve_reports, pipe, req.segments_list, reanalyze=req.reanalyze
         )
-        topics = dict(pipe.get_cached_hot_topics(reports, window=req.window))
+        topics = dict(
+            pipe.get_cached_hot_topics(reports, window=req.window, reanalyze=req.reanalyze)
+        )
         topics.pop("cache_hit", None)
         return HotTopicsResponse(
             hot_topics=topics.get("hot_topics", []),

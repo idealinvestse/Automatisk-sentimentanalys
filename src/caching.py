@@ -41,6 +41,11 @@ from typing import Any, cast
 
 logger = logging.getLogger(__name__)
 
+AGGREGATE_CACHE_VERSION = "v2"
+DEFAULT_AGENT_METHOD_VERSION = "agent_agg_v1"
+DEFAULT_HOT_TOPICS_METHOD_VERSION = "hot_topics_v1"
+_TRANSIENT_REPORT_KEYS = frozenset({"processing_time_s", "computed_at", "_cache_key"})
+
 try:
     import redis  # type: ignore
 
@@ -48,6 +53,159 @@ try:
 except ImportError:
     REDIS_AVAILABLE = False
     redis = None  # type: ignore
+
+
+def _sha256_canonical(obj: Any) -> str:
+    """Return full SHA-256 hex digest of canonical JSON without raw key leakage."""
+    canonical = json.dumps(
+        obj,
+        sort_keys=True,
+        ensure_ascii=False,
+        separators=(",", ":"),
+        default=str,
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _report_as_dict(report: Any) -> dict[str, Any]:
+    if isinstance(report, dict):
+        return dict(report)
+    to_dict = getattr(report, "to_dict", None)
+    if callable(to_dict):
+        data = to_dict()
+        if isinstance(data, dict):
+            return dict(data)
+    model_dump = getattr(report, "model_dump", None)
+    if callable(model_dump):
+        data = model_dump()
+        if isinstance(data, dict):
+            return dict(data)
+    return {}
+
+
+def _extract_report_identity(report: Any) -> dict[str, Any]:
+    """Extract non-PII structural identifiers and revisions when present."""
+    data = _report_as_dict(report)
+    meta_sources: list[dict[str, Any]] = [data]
+    if isinstance(data.get("meta"), dict):
+        meta_sources.append(data["meta"])
+    if isinstance(data.get("results"), dict):
+        results_dict = data["results"]
+        if isinstance(results_dict.get("meta"), dict):
+            meta_sources.append(results_dict["meta"])
+
+    identity_keys = (
+        "call_id",
+        "id",
+        "revision",
+        "updated_at",
+        "occurred_at",
+        "customer_id",
+        "agent_id",
+    )
+    identity: dict[str, Any] = {}
+    for key in identity_keys:
+        val = getattr(report, key, None) if not isinstance(report, dict) else None
+        if val is None:
+            for src in meta_sources:
+                if key in src and src[key] is not None:
+                    val = src[key]
+                    break
+        if val is not None:
+            identity[key] = val
+    return identity
+
+
+def _extract_agent_perf_payload(report: Any) -> dict[str, Any] | None:
+    candidate: Any = None
+    if isinstance(report, dict):
+        results = report.get("results")
+        if isinstance(results, dict) and "agent_performance" in results:
+            candidate = results["agent_performance"]
+        elif "agent_performance" in report:
+            candidate = report["agent_performance"]
+    else:
+        results = getattr(report, "results", None)
+        if isinstance(results, dict) and "agent_performance" in results:
+            candidate = results["agent_performance"]
+    model_dump = getattr(candidate, "model_dump", None)
+    if callable(model_dump):
+        candidate = model_dump()
+    if isinstance(candidate, dict) and "agent" in candidate:
+        return candidate
+    return None
+
+
+def _report_fingerprint_for_agent(report: Any) -> dict[str, Any]:
+    identity = _extract_report_identity(report)
+    perf = _extract_agent_perf_payload(report)
+    data = _report_as_dict(report)
+    sanitized = {k: v for k, v in data.items() if k not in _TRANSIENT_REPORT_KEYS}
+    return {
+        "identity": identity,
+        "perf_hash": _sha256_canonical(perf) if perf is not None else None,
+        "content_hash": _sha256_canonical(sanitized) if sanitized else None,
+    }
+
+
+def _report_fingerprint_for_hot_topics(report: Any) -> dict[str, Any]:
+    identity = _extract_report_identity(report)
+    data = _report_as_dict(report)
+    sanitized = {k: v for k, v in data.items() if k not in _TRANSIENT_REPORT_KEYS}
+    return {
+        "identity": identity,
+        "content_hash": _sha256_canonical(sanitized) if sanitized else None,
+    }
+
+
+def _build_agent_aggregate_key(
+    reports: list[Any],
+    *,
+    agent_id: str | None = None,
+    window: str = "7d",
+    customer_id: str | None = None,
+    time_range: dict[str, Any] | tuple[str | None, str | None] | str | None = None,
+    method_version: str = DEFAULT_AGENT_METHOD_VERSION,
+    config_fingerprint: str | None = None,
+) -> str:
+    material = {
+        "version": AGGREGATE_CACHE_VERSION,
+        "kind": "agent",
+        "agent_id": agent_id or "team",
+        "window": window,
+        "time_range": list(time_range) if isinstance(time_range, tuple) else time_range,
+        "customer_id": customer_id,
+        "method_version": method_version,
+        "config_fingerprint": config_fingerprint,
+        "report_count": len(reports),
+        "reports": [_report_fingerprint_for_agent(r) for r in reports],
+    }
+    digest = _sha256_canonical(material)[:32]
+    return f"agent:{agent_id or 'team'}:{AGGREGATE_CACHE_VERSION}:{digest}"
+
+
+def _build_hot_topics_key(
+    reports: list[Any],
+    *,
+    window: str = "7d",
+    customer_id: str | None = None,
+    time_range: dict[str, Any] | tuple[str | None, str | None] | str | None = None,
+    method_version: str = DEFAULT_HOT_TOPICS_METHOD_VERSION,
+    config_fingerprint: str | None = None,
+) -> str:
+    material = {
+        "version": AGGREGATE_CACHE_VERSION,
+        "kind": "hot_topics",
+        "window": window,
+        "time_range": list(time_range) if isinstance(time_range, tuple) else time_range,
+        "customer_id": customer_id,
+        "method_version": method_version,
+        "config_fingerprint": config_fingerprint,
+        "report_count": len(reports),
+        "reports": [_report_fingerprint_for_hot_topics(r) for r in reports],
+    }
+    digest = _sha256_canonical(material)[:32]
+    return f"hot_topics:{AGGREGATE_CACHE_VERSION}:{digest}"
 
 
 class AggregateCache:
@@ -97,7 +255,7 @@ class AggregateCache:
                     if self._is_valid(val):
                         logger.debug("Aggregate cache HIT (redis): %s", key)
                         record_cache_operation("get", "hit")
-                        return val
+                        return {k: v for k, v in val.items() if k != "_cache_key"}
                 except Exception:
                     pass
             record_cache_operation("get", "miss")
@@ -111,7 +269,7 @@ class AggregateCache:
                 if self._is_valid(val):
                     logger.debug("Aggregate cache HIT (file): %s", key)
                     record_cache_operation("get", "hit")
-                    return val
+                    return {k: v for k, v in val.items() if k != "_cache_key"}
             except Exception as e:
                 logger.warning("Bad aggregate cache file %s: %s", path, e)
         record_cache_operation("get", "miss")
@@ -130,7 +288,12 @@ class AggregateCache:
     def set(self, key: str, value: dict[str, Any], ttl: int | None = None):
         if ttl is None:
             ttl = self.default_ttl
-        payload = {**value, "computed_at": datetime.now().isoformat(), "ttl": ttl}
+        payload = {
+            **value,
+            "_cache_key": key,
+            "computed_at": datetime.now().isoformat(),
+            "ttl": ttl,
+        }
         if self.redis_client:
             try:
                 self.redis_client.set(key, json.dumps(payload), ex=ttl)
@@ -160,13 +323,13 @@ class AggregateCache:
             except Exception:
                 pass
 
-        # File based: delete files whose name/hash we can't easily map, so nuke or use manifest
-        # For practicality, delete all in dir on broad invalidate, or implement manifest
+        # File based: match stored non-PII _cache_key prefix or explicit test markers
         for p in self.cache_dir.glob("*.json"):
             try:
-                with open(p) as f:
+                with open(p, encoding="utf-8") as f:
                     data = json.load(f)
-                if key_prefix in str(data):
+                cache_key = str(data.get("_cache_key", ""))
+                if key_prefix in cache_key or key_prefix in str(data):
                     p.unlink()
             except Exception:
                 p.unlink(missing_ok=True)
@@ -178,16 +341,19 @@ def precompute_and_cache(
     key: str,
     compute_fn: Callable[[], dict[str, Any]],
     ttl: int | None = None,
+    *,
+    force_refresh: bool = False,
 ) -> dict[str, Any]:
     """Generic precompute wrapper with cache + invalidation support.
 
     Adds ``cache_hit`` (bool) so API layers can expose accurate cache semantics.
     """
-    cached = cache.get(key)
-    if cached is not None:
-        out = dict(cached)
-        out["cache_hit"] = True
-        return out
+    if not force_refresh:
+        cached = cache.get(key)
+        if cached is not None:
+            out = dict(cached)
+            out["cache_hit"] = True
+            return out
     result = compute_fn()
     cache.set(key, result, ttl=ttl)
     stored = cache.get(key) or result
@@ -204,35 +370,43 @@ def precompute_agent_aggregates(
     cache: AggregateCache | None = None,
     agent_id: str | None = None,
     window: str = "7d",
+    *,
+    customer_id: str | None = None,
+    time_range: dict[str, Any] | tuple[str | None, str | None] | str | None = None,
+    method_version: str = DEFAULT_AGENT_METHOD_VERSION,
+    config_fingerprint: str | None = None,
+    reanalyze: bool = False,
 ) -> dict[str, Any]:
-    """Pre-compute agent or team aggregates with caching."""
+    """Pre-compute agent or team aggregates with content-addressed caching."""
     from .agent_performance import (
         CallAgentPerformance,
         aggregate_agent_performance,
         aggregate_team_performance,
     )
 
-    key = f"agent:{agent_id or 'team'}:{window}:{len(reports)}"
+    key = _build_agent_aggregate_key(
+        reports,
+        agent_id=agent_id,
+        window=window,
+        customer_id=customer_id,
+        time_range=time_range,
+        method_version=method_version,
+        config_fingerprint=config_fingerprint,
+    )
 
     def compute() -> dict[str, Any]:
         perfs: list[CallAgentPerformance] = []
         for r in reports:
-            if hasattr(r, "results") and "agent_performance" in (r.results or {}):
-                ap = r.results["agent_performance"]
-                if isinstance(ap, dict) and "agent" in ap:
-                    # reconstruct minimal for aggregate (or store full)
-                    perfs.append(CallAgentPerformance.model_validate(ap))
-            elif isinstance(r, dict) and "agent_performance" in r:
-                ap = r["agent_performance"]
-                if isinstance(ap, dict) and "agent" in ap:
-                    perfs.append(CallAgentPerformance.model_validate(ap))
+            ap = _extract_agent_perf_payload(r)
+            if ap is not None:
+                perfs.append(CallAgentPerformance.model_validate(ap))
 
         if agent_id and perfs:
             return aggregate_agent_performance(perfs, agent_id=agent_id)
         return aggregate_team_performance(perfs)
 
     if cache:
-        return precompute_and_cache(cache, key, compute)
+        return precompute_and_cache(cache, key, compute, force_refresh=reanalyze)
     return compute()
 
 
@@ -240,11 +414,24 @@ def precompute_hot_topics(
     reports: list[Any],
     cache: AggregateCache | None = None,
     window: str = "7d",
+    *,
+    customer_id: str | None = None,
+    time_range: dict[str, Any] | tuple[str | None, str | None] | str | None = None,
+    method_version: str = DEFAULT_HOT_TOPICS_METHOD_VERSION,
+    config_fingerprint: str | None = None,
+    reanalyze: bool = False,
 ) -> dict[str, Any]:
-    """Pre-compute hot topics (calls aggregator)."""
+    """Pre-compute hot topics (calls aggregator) with content-addressed caching."""
     from .insights_aggregator import AggregatedInsights, InsightsAggregator
 
-    key = f"hot_topics:{window}:{len(reports)}"
+    key = _build_hot_topics_key(
+        reports,
+        window=window,
+        customer_id=customer_id,
+        time_range=time_range,
+        method_version=method_version,
+        config_fingerprint=config_fingerprint,
+    )
 
     def compute() -> dict[str, Any]:
         agg = InsightsAggregator()
@@ -252,5 +439,5 @@ def precompute_hot_topics(
         return result.model_dump()
 
     if cache:
-        return precompute_and_cache(cache, key, compute)
+        return precompute_and_cache(cache, key, compute, force_refresh=reanalyze)
     return compute()

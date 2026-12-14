@@ -1,0 +1,326 @@
+"""Privacy-safe local baseline evaluator for docs/NEON_COACHING_CASES.json.
+
+Runs offline without live LLM calls or audio and writes a local JSON baseline
+report without raw transcript text, quotes, or PII.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from src.agent_performance import (  # noqa: E402
+    aggregate_agent_performance,
+    compute_call_agent_performance,
+)
+from src.analysis.active_listening import ActiveListeningBehaviorAnalyzer  # noqa: E402
+from src.caching import AggregateCache, precompute_agent_aggregates  # noqa: E402
+from src.compliance_qa import score_call_with_default_scorecard  # noqa: E402
+from src.core.models import AnalysisContext, Segment  # noqa: E402
+
+DEFAULT_CASES_PATH = REPO_ROOT / "docs" / "NEON_COACHING_CASES.json"
+DEFAULT_OUTPUT_PATH = REPO_ROOT / "reports" / "neon_coaching_baseline_local.json"
+
+_CODE_TO_SPEAKER = {
+    "A": "agent",
+    "K": "customer",
+    "U": "UNKNOWN",
+}
+_LLM_STUB_IDS = frozenset({"K11", "K14", "K17"})
+
+
+def _convert_turns(case_input: dict[str, Any]) -> tuple[list[dict[str, Any]], dict[str, str]]:
+    turns = list(case_input.get("turns") or [])
+    raw_times = case_input.get("times")
+    has_times = isinstance(raw_times, list) and len(raw_times) == len(turns)
+    segments: list[dict[str, Any]] = []
+    for idx, turn in enumerate(turns):
+        code = str(turn)[0]
+        speaker = _CODE_TO_SPEAKER.get(code, "UNKNOWN")
+        seg: dict[str, Any] = {
+            "speaker": speaker,
+            "text": str(turn)[2:],
+            "properties": {
+                "turn_id": f"t{idx + 1}",
+                "timing_known": has_times,
+            },
+        }
+        if has_times and raw_times is not None:
+            seg["start"] = float(raw_times[idx][0])
+            seg["end"] = float(raw_times[idx][1])
+        segments.append(seg)
+    return segments, {"agent": "agent", "customer": "customer"}
+
+
+def _stub_sentiment_for_segments(segments: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [{"label": "neutral", "score": 0.9} for _ in segments]
+
+
+def _make_perf_report(empathy_score: float) -> dict[str, Any]:
+    return {
+        "agent_performance": {
+            "agent": {
+                "talk_ratio": 0.5,
+                "talk_listen_ratio": 1.0,
+                "question_density": 0.0,
+                "lexical_formality": 0.5,
+                "sentiment_variance": 0.0,
+                "empathy_score": float(empathy_score),
+                "de_escalation_effectiveness": 0.0,
+                "intervention_count": 0,
+                "compliance_flags": [],
+                "num_agent_turns": 1,
+                "num_customer_turns": 1,
+                "total_talk_time_s": 2.0,
+            },
+            "customer": {
+                "talk_ratio": 0.5,
+                "sentiment_slope": 0.0,
+                "sentiment_observations": 1,
+                "frustration_peaks": 0,
+                "question_count": 0,
+                "resolution_indicators": 0.0,
+            },
+        }
+    }
+
+
+def _evaluate_cache_case(case: dict[str, Any]) -> dict[str, Any]:
+    inp = case["input"]
+    expect = case["expect"]
+    agent_id = str(inp["agent_id"])
+    window = str(inp.get("window", "7d"))
+    empathies: list[float] = []
+    cache_hits: list[bool] = []
+    with tempfile.TemporaryDirectory() as tmpdir:
+        cache = AggregateCache(cache_dir=tmpdir)
+        for call_id, empathy in inp["requests"]:
+            report = {"call_id": call_id, **_make_perf_report(float(empathy))}
+            res = precompute_agent_aggregates(
+                [report], cache=cache, agent_id=agent_id, window=window
+            )
+            empathies.append(float(res["averages"]["empathy_score"]))
+            cache_hits.append(bool(res["cache_hit"]))
+    passed = empathies == [float(v) for v in expect["empathy"]] and cache_hits == list(
+        expect["cache_hit"]
+    )
+    return {
+        "id": case["id"],
+        "group": "cache",
+        "audit": case.get("audit", []),
+        "status": "pass" if passed else "gap_open",
+        "gaps": [] if passed else ["cache_mismatch"],
+        "observed": {
+            "empathy": empathies,
+            "cache_hit": cache_hits,
+        },
+    }
+
+
+def _evaluate_timeseries_case(case: dict[str, Any]) -> dict[str, Any]:
+    inp = case["input"]
+    calls = inp["calls"]
+    orders = inp["orders"]
+    reports_by_idx = {
+        idx: _make_perf_report(float(emp)) for idx, (_cid, _ts, emp) in enumerate(calls)
+    }
+    trends: list[str] = []
+    for order in orders:
+        ordered_perfs = []
+        from src.llm.schemas import CallAgentPerformance
+
+        for idx in order:
+            ordered_perfs.append(
+                CallAgentPerformance.model_validate(reports_by_idx[idx]["agent_performance"])
+            )
+        agg = aggregate_agent_performance(ordered_perfs, agent_id=str(inp["agent_id"]))
+        trends.append(str(agg.get("trend_empathy")))
+    same_trend = len(set(trends)) == 1
+    gaps: list[str] = []
+    if not same_trend:
+        gaps.append("trend_depends_on_input_order")
+    gaps.append("utc_half_open_range_not_implemented_in_v1_aggregates")
+    return {
+        "id": case["id"],
+        "group": "timeseries",
+        "audit": case.get("audit", []),
+        "status": "gap_open",
+        "gaps": gaps,
+        "observed": {
+            "trends_by_order": trends,
+            "same_full_period_trend": same_trend,
+        },
+    }
+
+
+def _evaluate_assignment_case(case: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": case["id"],
+        "group": "assignments",
+        "audit": case.get("audit", []),
+        "status": "gap_open",
+        "gaps": ["server_controlled_agent_assignment_not_implemented_yet"],
+        "observed": {
+            "assignment_count": len(case["input"].get("assignments", [])),
+        },
+    }
+
+
+def _evaluate_dialogue_or_llm_case(case: dict[str, Any], *, group: str) -> dict[str, Any]:
+    segments, role_map = _convert_turns(case["input"])
+    sentiments = _stub_sentiment_for_segments(segments)
+    perf = compute_call_agent_performance(segments, role_map=role_map, sentiment_results=sentiments)
+    qa = score_call_with_default_scorecard(segments, role_map=role_map, use_llm=False)
+
+    seg_objs = [Segment.from_dict(s) for s in segments]
+    listening = ActiveListeningBehaviorAnalyzer().analyze(AnalysisContext(segments=seg_objs))
+
+    criteria_status = {
+        cr["id"]: cr.get("status")
+        for cr in (qa.get("criteria_results") or [])
+        if isinstance(cr, dict) and cr.get("id")
+    }
+
+    expect = case["expect"]
+    gaps: list[str] = []
+    case_id = str(case["id"])
+    agent_questions = round(perf.agent.question_density * max(1, perf.agent.num_agent_turns))
+
+    if case_id == "K01":
+        if criteria_status.get("closing") != "failed":
+            gaps.append("closing_passed_despite_unresolved")
+        if criteria_status.get("documentation") != "failed":
+            gaps.append("negated_documentation_counted_as_passed")
+    elif case_id == "K02":
+        if criteria_status.get("closing") != "passed":
+            gaps.append("closing_false_negative")
+        if criteria_status.get("empathy") != "not_evaluable":
+            gaps.append("empathy_applicability_not_distinguished")
+        gaps.append("structured_resolution_status_not_implemented_yet")
+    elif case_id == "K03":
+        if criteria_status.get("closing") != "passed":
+            gaps.append("closing_false_negative")
+        gaps.append("pending_owner_timeframe_not_implemented_yet")
+    elif case_id == "K04":
+        if listening.get("backchannel_count", 0) != expect["agent_backchannels"]:
+            gaps.append("customer_word_substring_counted_as_agent_backchannel")
+        if listening.get("listening_score") is not None:
+            gaps.append("listening_score_not_null_when_no_agent_turns")
+        if listening.get("tips"):
+            gaps.append("agent_tips_emitted_when_no_agent_turns")
+    elif case_id in {"K05", "K06"}:
+        gaps.append("interval_overlap_separation_not_implemented_yet")
+    elif case_id == "K07":
+        if agent_questions != expect["agent_questions"]:
+            gaps.append(
+                f"question_overcount_expected_{expect['agent_questions']}_got_{agent_questions}"
+            )
+    elif case_id == "K08":
+        if perf.agent.num_agent_turns == 0 and perf.agent.empathy_score is not None:
+            gaps.append("fabricated_fallback_scores_for_unknown_agent")
+    elif case_id in {"K11", "K14", "K17"}:
+        gaps.append("llm_evidence_and_coaching_v2_not_implemented_yet")
+    elif case_id in {"K12", "K13", "K16"}:
+        gaps.append("sequence_aware_resolution_and_ending_status_not_implemented_yet")
+    elif case_id == "K15":
+        gaps.append("word_level_agent_evidence_filter_not_implemented_yet")
+    elif case_id in {"K19", "K20", "K21", "K22"}:
+        gaps.append("phase2_new_feature_not_implemented_yet")
+
+    status = "not_implemented_yet" if case_id in {"K19", "K20", "K21", "K22"} else "gap_open"
+    if not gaps:
+        status = "pass"
+
+    return {
+        "id": case_id,
+        "group": group,
+        "audit": case.get("audit", []),
+        "status": status,
+        "gaps": gaps,
+        "observed": {
+            "qa_status": qa.get("status"),
+            "qa_score": qa.get("overall_qa_score"),
+            "closing_status": criteria_status.get("closing"),
+            "empathy_status": criteria_status.get("empathy"),
+            "documentation_status": criteria_status.get("documentation"),
+            "agent_talk_ratio": perf.agent.talk_ratio,
+            "agent_empathy": perf.agent.empathy_score,
+            "agent_questions": agent_questions,
+            "customer_resolution_indicators": perf.customer.resolution_indicators,
+            "active_listening_backchannels": listening.get("backchannel_count"),
+            "active_listening_score": listening.get("listening_score"),
+            "active_listening_tips_count": len(listening.get("tips") or []),
+            "compliance_flag_count": len(perf.agent.compliance_flags),
+        },
+    }
+
+
+def build_baseline_report(cases_path: Path | None = None) -> dict[str, Any]:
+    """Evaluate all coaching specification cases without storing any raw text."""
+    path = cases_path or DEFAULT_CASES_PATH
+    with path.open(encoding="utf-8") as handle:
+        raw = json.load(handle)
+
+    results: list[dict[str, Any]] = []
+    for case in raw.get("cases", []):
+        cid = str(case["id"])
+        if cid == "K09":
+            results.append(_evaluate_cache_case(case))
+        elif cid == "K10":
+            results.append(_evaluate_timeseries_case(case))
+        elif cid == "K18":
+            results.append(_evaluate_assignment_case(case))
+        elif cid in _LLM_STUB_IDS:
+            results.append(_evaluate_dialogue_or_llm_case(case, group="llm_stub"))
+        else:
+            results.append(_evaluate_dialogue_or_llm_case(case, group="dialogue"))
+
+    counts = {
+        "total": len(results),
+        "pass": sum(1 for r in results if r["status"] == "pass"),
+        "gap_open": sum(1 for r in results if r["status"] == "gap_open"),
+        "not_implemented_yet": sum(1 for r in results if r["status"] == "not_implemented_yet"),
+    }
+    return {
+        "schema_version": 1,
+        "spec_version": raw.get("version"),
+        "privacy": "no_raw_transcript_text",
+        "generated_at": datetime.now(UTC).isoformat(),
+        "counts": counts,
+        "cases": results,
+    }
+
+
+def write_baseline_report(
+    output_path: Path | None = None,
+    cases_path: Path | None = None,
+) -> Path:
+    target = output_path or DEFAULT_OUTPUT_PATH
+    target.parent.mkdir(parents=True, exist_ok=True)
+    report = build_baseline_report(cases_path)
+    target.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    return target
+
+
+def main() -> int:
+    out = write_baseline_report()
+    data = json.loads(out.read_text(encoding="utf-8"))
+    counts = data["counts"]
+    print(
+        f"Neon coaching baseline saved -> {out} "
+        f"(total={counts['total']}, pass={counts['pass']}, "
+        f"gap_open={counts['gap_open']}, not_implemented_yet={counts['not_implemented_yet']})"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
