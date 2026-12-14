@@ -27,7 +27,7 @@ def report_cache_key(pipe: CallAnalysisPipeline, segments: list[dict[str, Any]])
     customer_id = getattr(pipe, "customer_id", None) or "-"
     config_fp = getattr(pipe, "config_fingerprint", None) or "-"
     return (
-        f"report:v3:{pipe.profile}:{pipe.sentiment_model}:{pipe.device}:"
+        f"report:v4:{pipe.profile}:{pipe.sentiment_model}:{pipe.device}:"
         f"{provider}:{model}:{deep}:{customer_id}:{config_fp}:{fp}"
     )
 

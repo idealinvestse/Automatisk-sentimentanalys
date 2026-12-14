@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -34,12 +35,20 @@ from typing import Any, Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from .core.closure_resolution import (
+    analyze_closure_and_resolution,
+)
 from .core.models import Segment
 from .core.turns import speaker_role
 from .llm.pii_redactor import redact_segments
 from .llm.schemas import EvidenceSpan
 
 logger = logging.getLogger(__name__)
+
+_CUSTOMER_FRUSTRATION_RE = re.compile(
+    r"\b(?:arg|frustrer\w*|inte\s+bra|fel|funkar\s+inte|fungerar\s+inte|vänta|skandal|missnöjd)\b",
+    re.IGNORECASE,
+)
 
 # Default location
 QA_SCORECARDS_DIR = Path("configs/qa_scorecards")
@@ -60,7 +69,7 @@ class QACriterionResult(BaseModel):
         description="Normalized 0-1 for this criterion (None when not_evaluable).",
     )
     passed: bool | None = None
-    status: Literal["passed", "failed", "not_evaluable"] = "failed"
+    status: Literal["passed", "failed", "not_applicable", "not_evaluable"] = "failed"
     reason: str | None = None
     detection_method: str  # rule-based | llm | hybrid
     evidence: list[str] = Field(
@@ -97,10 +106,38 @@ class QAScoreResult(BaseModel):
     status: Literal["passed", "failed", "not_evaluable"] = "failed"
     passed_criteria: list[str] = Field(default_factory=list)
     failed_criteria: list[str] = Field(default_factory=list)
+    not_applicable_criteria: list[str] = Field(default_factory=list)
     not_evaluable_criteria: list[str] = Field(default_factory=list)
     evaluable_criteria_count: int = 0
     coverage: float = Field(default=0.0, ge=0.0, le=1.0)
     not_evaluable_reason: str | None = None
+    closure_status: Literal["passed", "failed", "not_applicable", "not_evaluable"] = "not_evaluable"
+    closure_reason: str | None = None
+    closing_penalty: bool = False
+    resolution_status: Literal[
+        "confirmed_resolved",
+        "agent_reported",
+        "partially_resolved",
+        "pending",
+        "unresolved",
+        "not_evaluable",
+    ] = "not_evaluable"
+    resolution_confirmed: bool = False
+    resolution_owner: bool | None = None
+    resolution_timeframe: bool | None = None
+    ending_type: Literal[
+        "normal",
+        "recording_cut",
+        "dropped_call",
+        "handover",
+        "missing_ending",
+    ] = "normal"
+    documentation_claim_type: Literal["verbal_mention", "none", "negated", "not_evaluable"] = (
+        "not_evaluable"
+    )
+    documentation_crm_verified: bool = False
+    assessment_method_version: str = "qa_closure_resolution_v2"
+    llm_override_blocked: list[str] = Field(default_factory=list)
     risk_level: str = Field(
         "medium",
         description="low | medium | high | critical | unknown (based on failed high-weight + compliance).",
@@ -478,6 +515,55 @@ Returnera exakt:
     return sc, pas, ev + ["(LLM unavailable; rule fallback)"], sp, False
 
 
+def _score_resolution_baseline(
+    cr_eval: dict[str, Any],
+) -> tuple[float | None, bool | None, list[str], list[EvidenceSpan], str | None]:
+    """Deterministic sequence-aware baseline for the ``resolution`` QA criterion."""
+    res_status = str(cr_eval.get("resolution_status") or "not_evaluable")
+    owner = cr_eval.get("resolution_owner")
+    timeframe = cr_eval.get("resolution_timeframe")
+
+    if res_status == "confirmed_resolved":
+        return 1.0, True, ["Kunden bekräftade att sakfrågan är löst"], [], None
+    if res_status == "agent_reported":
+        return 0.8, True, ["Agent rapporterade utförd åtgärd (ej kundbekräftad FCR)"], [], None
+    if res_status == "pending":
+        if owner is True and timeframe is True:
+            return (
+                0.85,
+                True,
+                ["Väntande ärende har utpekad ansvarig och konkret tidsram"],
+                [],
+                None,
+            )
+        return (
+            0.35,
+            False,
+            ["Väntande ärende saknar tydlig ansvarig eller verifierad tidsram"],
+            [],
+            "incomplete_pending_commitment",
+        )
+    if res_status == "partially_resolved":
+        return 0.4, False, ["Delvis löst: återstående kundbehov kvarstår"], [], "partial_resolution"
+    if res_status == "unresolved":
+        return 0.0, False, ["Olöst kundinvändning kvarstår i samtalet"], [], "unresolved_objection"
+    return None, None, ["Ej bedömbart: saknar tydlig lösningsstatus"], [], "insufficient_evidence"
+
+
+def _local_empathy_status(local_signals: dict[str, Any] | None) -> str | None:
+    if not local_signals:
+        return None
+    ap = local_signals.get("agent_performance") or {}
+    if isinstance(ap, dict):
+        agent = ap.get("agent") or {}
+        if isinstance(agent, dict):
+            emp_v2 = (agent.get("metrics_v2") or {}).get("empathy")
+            if isinstance(emp_v2, dict):
+                status = emp_v2.get("status")
+                return str(status) if status is not None else None
+    return None
+
+
 class QAScorer:
     """Main engine. Load once, score many calls."""
 
@@ -495,6 +581,9 @@ class QAScorer:
         self.analyzer = analyzer
         self.name = self.scorecard.get("name", "unknown")
         self.version = str(self.scorecard.get("version", "0"))
+        self.assessment_method_version = str(
+            self.scorecard.get("assessment_method_version") or "qa_closure_resolution_v2"
+        )
         self.threshold = float(self.scorecard.get("overall_pass_threshold", 75))
 
     def score_conversation(
@@ -503,12 +592,15 @@ class QAScorer:
         role_map: dict[str, str] | None = None,
         local_signals: dict[str, Any] | None = None,
         profile_name: str = "callcenter",
+        call_metadata: dict[str, Any] | None = None,
     ) -> QAScoreResult:
         """Run the full scorecard. Returns validated Pydantic result with evidence."""
         criteria = self.scorecard.get("criteria", []) or []
         crit_results: list[QACriterionResult] = []
         llm_used_list: list[str] = []
+        llm_override_blocked: list[str] = []
         total_weight = 0.0
+        not_applicable_weight = 0.0
         evaluable_weight = 0.0
         weighted_sum = 0.0
         all_flags: list[str] = []
@@ -521,6 +613,40 @@ class QAScorer:
                 seg_dicts.append(s.to_dict())
 
         has_agent_turns = _has_role_turns(seg_dicts, role_map, "agent")
+        doc_crit = next(
+            (c for c in criteria if isinstance(c, dict) and c.get("id") == "documentation"),
+            {},
+        )
+        doc_kw = [str(k) for k in (doc_crit.get("keywords") or [])]
+        raw_sent = (
+            (local_signals or {}).get("sentiment") if isinstance(local_signals, dict) else None
+        )
+        sent_list = raw_sent if isinstance(raw_sent, list) else None
+
+        cr_eval = analyze_closure_and_resolution(
+            seg_dicts,
+            role_map=role_map,
+            sentiment_results=sent_list,
+            call_metadata=call_metadata,
+            doc_keywords=doc_kw,
+        )
+        cust_frustrated = any(
+            _CUSTOMER_FRUSTRATION_RE.search(txt)
+            for r, txt, _ in _qa_turns(seg_dicts, role_map)
+            if r == "customer"
+        )
+        local_emp_status = _local_empathy_status(local_signals)
+
+        # Detect if holistic LLM contradicted a deterministic unresolved objection.
+        hol_llm = (local_signals or {}).get("llm") if isinstance(local_signals, dict) else None
+        if isinstance(hol_llm, dict):
+            rc = hol_llm.get("root_cause")
+            if (
+                isinstance(rc, dict)
+                and rc.get("customer_unresolved") is False
+                and cr_eval["resolution_status"] == "unresolved"
+            ):
+                llm_override_blocked.append("holistic_llm:unresolved_objection")
 
         for c in criteria:
             cid = c.get("id", "unknown")
@@ -529,8 +655,120 @@ class QAScorer:
             method = c.get("detection_method", "rule-based")
             target_role = "agent" if cid == "greeting" else (c.get("speaker_role") or "agent")
             has_target = _has_role_turns(seg_dicts, role_map, target_role)
+            crit_status_override: Literal["not_applicable", "not_evaluable"] | None = None
+            crit_reason_override: str | None = None
+            spans: list[EvidenceSpan] = []
 
-            if method in ("llm", "hybrid"):
+            if cid == "closing":
+                used_llm = False
+                c_status = str(cr_eval["closure_status"])
+                if c_status == "not_applicable":
+                    sc, pas = None, None
+                    crit_status_override = "not_applicable"
+                    crit_reason_override = str(cr_eval["closure_reason"] or "handover_transfer")
+                    ev = ["Ej tillämpligt: samtalet avslutades med vidarekoppling"]
+                    spans = []
+                elif c_status == "not_evaluable":
+                    sc, pas = None, None
+                    crit_status_override = "not_evaluable"
+                    crit_reason_override = str(cr_eval["closure_reason"] or "not_evaluable")
+                    ev = [f"Ej bedömbart avslut ({crit_reason_override})"]
+                    spans = []
+                elif c_status == "passed":
+                    sc, pas = 1.0, True
+                    raw_spans = cr_eval.get("closing_evidence_spans") or []
+                    spans = [
+                        _make_evidence_span(
+                            str(sp["text"]), sp.get("speaker_role"), sp.get("turn_index")
+                        )
+                        for sp in raw_spans[:3]
+                    ]
+                    ev = [
+                        f"[{sp.get('speaker_role')}] {str(sp['text'])[:80]}" for sp in raw_spans[:3]
+                    ]
+                else:
+                    sc, pas = 0.0, False
+                    spans = []
+                    crit_reason_override = str(cr_eval["closure_reason"] or "closing_failed")
+                    ev = [f"Avslut ej godkänt ({crit_reason_override})"]
+
+            elif cid == "documentation":
+                used_llm = False
+                doc_out = cr_eval["documentation"]
+                d_status = str(doc_out["status"])
+                if d_status == "not_evaluable":
+                    sc, pas = None, None
+                    crit_status_override = "not_evaluable"
+                    crit_reason_override = str(doc_out["reason"])
+                    ev = list(doc_out["evidence"])
+                    spans = []
+                elif doc_out["passed"] is True:
+                    sc = float(doc_out["score"])
+                    pas = True
+                    crit_reason_override = str(doc_out["reason"])
+                    ev = list(doc_out["evidence"])
+                    spans = [
+                        _make_evidence_span(
+                            str(sp["text"]), sp.get("speaker_role"), sp.get("turn_index")
+                        )
+                        for sp in (doc_out.get("evidence_spans") or [])[:3]
+                    ]
+                else:
+                    sc = float(doc_out["score"] or 0.0)
+                    pas = False
+                    crit_reason_override = str(doc_out["reason"])
+                    ev = list(doc_out["evidence"])
+                    spans = []
+
+            elif cid == "empathy" and local_emp_status == "not_applicable" and not cust_frustrated:
+                sc, pas = None, None
+                used_llm = False
+                crit_status_override = "not_applicable"
+                crit_reason_override = "no_customer_frustration"
+                ev = ["Ej tillämpligt: verifierat neutralt samtal utan kundfrustration"]
+                spans = []
+
+            elif cid == "resolution":
+                det_sc, det_pas, det_ev, det_spans, det_reason = _score_resolution_baseline(cr_eval)
+                if method in ("llm", "hybrid") and self.analyzer is not None and has_target:
+                    sc, pas, ev, spans, used_llm = _score_with_llm_if_needed(
+                        c, seg_dicts, role_map, analyzer=self.analyzer, profile_name=profile_name
+                    )
+                    if used_llm:
+                        llm_used_list.append(cid)
+                        # Deterministic guard: LLM cannot override unresolved objections or incomplete pending.
+                        if cr_eval["resolution_status"] == "unresolved" and (
+                            pas is True or (sc is not None and sc > 0.2)
+                        ):
+                            sc = min(float(sc or 0.2), 0.2)
+                            pas = False
+                            crit_reason_override = "llm_blocked_by_unresolved_objection"
+                            llm_override_blocked.append("resolution:unresolved_objection")
+                            ev = list(ev) + ["Spärrad mot olöst kundinvändning"]
+                        elif (
+                            cr_eval["resolution_status"] == "pending"
+                            and (
+                                cr_eval["resolution_timeframe"] is False
+                                or cr_eval["resolution_owner"] is False
+                            )
+                            and (pas is True or (sc is not None and sc > 0.4))
+                        ):
+                            sc = min(float(sc or 0.4), 0.4)
+                            pas = False
+                            crit_reason_override = "llm_blocked_by_incomplete_pending"
+                            llm_override_blocked.append("resolution:incomplete_pending")
+                            ev = list(ev) + ["Spärrad mot saknad ansvarig eller tidsram"]
+                        elif det_sc is None and sc is not None and pas is not None:
+                            pass
+                    else:
+                        sc, pas, ev, spans = det_sc, det_pas, det_ev, det_spans
+                        crit_reason_override = det_reason
+                else:
+                    sc, pas, ev, spans = det_sc, det_pas, det_ev, det_spans
+                    crit_reason_override = det_reason
+                    used_llm = False
+
+            elif method in ("llm", "hybrid"):
                 sc, pas, ev, spans, used_llm = _score_with_llm_if_needed(
                     c, seg_dicts, role_map, analyzer=self.analyzer, profile_name=profile_name
                 )
@@ -540,20 +778,33 @@ class QAScorer:
                 sc, pas, ev, spans = _compute_rule_based(c, seg_dicts, role_map)
                 used_llm = False
 
-            sc, pas = _apply_local_signal_adjustment(
-                cid, sc, pas, local_signals, has_target_turns=has_target
-            )
-
-            if sc is None or pas is None:
-                crit_status: Literal["passed", "failed", "not_evaluable"] = "not_evaluable"
-                crit_reason: str | None = (
-                    f"no_{target_role}_turns" if not has_target else "requires_llm_unavailable"
+            if crit_status_override is None and cid not in {
+                "closing",
+                "documentation",
+                "resolution",
+            }:
+                sc, pas = _apply_local_signal_adjustment(
+                    cid, sc, pas, local_signals, has_target_turns=has_target
                 )
+
+            if crit_status_override == "not_applicable":
+                crit_status: Literal["passed", "failed", "not_applicable", "not_evaluable"] = (
+                    "not_applicable"
+                )
+                crit_reason: str | None = crit_reason_override or "not_applicable"
                 crit_score: float | None = None
                 crit_passed: bool | None = None
+                not_applicable_weight += w
+            elif sc is None or pas is None:
+                crit_status = "not_evaluable"
+                crit_reason = crit_reason_override or (
+                    f"no_{target_role}_turns" if not has_target else "requires_llm_unavailable"
+                )
+                crit_score = None
+                crit_passed = None
             else:
                 crit_status = "passed" if pas else "failed"
-                crit_reason = None
+                crit_reason = crit_reason_override
                 crit_score = round(sc, 3)
                 crit_passed = bool(pas)
                 evaluable_weight += w
@@ -578,8 +829,10 @@ class QAScorer:
 
         passed_ids = [cr.id for cr in crit_results if cr.status == "passed"]
         failed_ids = [cr.id for cr in crit_results if cr.status == "failed"]
+        not_app_ids = [cr.id for cr in crit_results if cr.status == "not_applicable"]
         not_eval_ids = [cr.id for cr in crit_results if cr.status == "not_evaluable"]
-        coverage = round(evaluable_weight / total_weight, 3) if total_weight > 0 else 0.0
+        applicable_weight = max(0.0, total_weight - not_applicable_weight)
+        coverage = round(evaluable_weight / applicable_weight, 3) if applicable_weight > 0 else 0.0
 
         if evaluable_weight <= 0.0:
             overall: float | None = None
@@ -607,7 +860,8 @@ class QAScorer:
 
         evidence_sum = (
             f"{len(passed_ids)} passed, {len(failed_ids)} failed, "
-            f"{len(not_eval_ids)} not_evaluable. LLM criteria: {llm_used_list or 'none'}"
+            f"{len(not_app_ids)} not_applicable, {len(not_eval_ids)} not_evaluable. "
+            f"LLM criteria: {llm_used_list or 'none'}"
         )
 
         res = QAScoreResult(
@@ -618,10 +872,23 @@ class QAScorer:
             status=overall_status,
             passed_criteria=passed_ids,
             failed_criteria=failed_ids,
+            not_applicable_criteria=not_app_ids,
             not_evaluable_criteria=not_eval_ids,
             evaluable_criteria_count=len(passed_ids) + len(failed_ids),
             coverage=coverage,
             not_evaluable_reason=not_eval_reason,
+            closure_status=cr_eval["closure_status"],
+            closure_reason=cr_eval["closure_reason"],
+            closing_penalty=bool(cr_eval["closing_penalty"]),
+            resolution_status=cr_eval["resolution_status"],
+            resolution_confirmed=bool(cr_eval["resolution_confirmed"]),
+            resolution_owner=cr_eval["resolution_owner"],
+            resolution_timeframe=cr_eval["resolution_timeframe"],
+            ending_type=cr_eval["ending_type"],
+            documentation_claim_type=cr_eval["documentation"]["claim_type"],
+            documentation_crm_verified=bool(cr_eval["documentation"]["crm_verified"]),
+            assessment_method_version=self.assessment_method_version,
+            llm_override_blocked=llm_override_blocked,
             risk_level=risk,
             compliance_flags=all_flags,
             criteria_results=crit_results,
@@ -631,10 +898,13 @@ class QAScorer:
         )
         score_log = f"{overall:.1f}" if overall is not None else "n/a"
         logger.info(
-            "QA scoring complete | scorecard=%s v%s status=%s score=%s passed=%s risk=%s llm_criteria=%s",
+            "QA scoring complete | scorecard=%s v%s method=%s status=%s closure=%s resolution=%s score=%s passed=%s risk=%s llm_criteria=%s",
             self.name,
             self.version,
+            self.assessment_method_version,
             overall_status,
+            cr_eval["closure_status"],
+            cr_eval["resolution_status"],
             score_log,
             passed,
             risk,
@@ -652,6 +922,7 @@ def score_call_with_default_scorecard(
     use_llm: bool = False,
     analyzer: Any | None = None,
     scorecard_path: str = "standard_support_v1",
+    call_metadata: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Quick entry: load named scorecard + optional analyzer, return dict."""
     try:
@@ -660,7 +931,11 @@ def score_call_with_default_scorecard(
             analyzer=analyzer if use_llm else None,
         )
         result = scorer.score_conversation(
-            segments, role_map=role_map, local_signals=local_signals, profile_name=profile_name
+            segments,
+            role_map=role_map,
+            local_signals=local_signals,
+            profile_name=profile_name,
+            call_metadata=call_metadata,
         )
         return result.model_dump()
     except Exception as e:

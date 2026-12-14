@@ -2472,6 +2472,11 @@ export interface components {
              * @description Server-issued call id from POST /transcribe; reused for report persistence
              */
             call_id?: string | null;
+            /**
+             * Call Ending
+             * @description Optional explicit call ending classification (e.g. recording_cut, dropped_call, handover).
+             */
+            call_ending?: ("normal" | "recording_cut" | "dropped_call" | "handover" | "missing_ending") | null;
         };
         /**
          * PipelineResponse
@@ -2657,6 +2662,11 @@ export interface components {
              * @default callcenter
              */
             profile: string;
+            /**
+             * Call Ending
+             * @description Optional explicit call ending classification (e.g. recording_cut, dropped_call, handover).
+             */
+            call_ending?: ("normal" | "recording_cut" | "dropped_call" | "handover" | "missing_ending") | null;
         };
         /** QAScoreResponse */
         QAScoreResponse: {
@@ -2672,16 +2682,49 @@ export interface components {
          * @description Output from the `resolution_probability` analyzer.
          */
         ResolutionProbabilityResult: {
+            /** Resolution Probability */
+            resolution_probability?: number | null;
+            /** Experimental Probability */
+            experimental_probability?: number | null;
             /**
-             * Resolution Probability
-             * @default 50
+             * Experimental Method Version
+             * @default experimental_heuristic_v1
              */
-            resolution_probability: number;
+            experimental_method_version: string;
             /**
-             * Confidence
-             * @default 30
+             * Calibrated
+             * @default false
              */
-            confidence: number;
+            calibrated: boolean;
+            /**
+             * Is Verified Fcr
+             * @default false
+             */
+            is_verified_fcr: boolean;
+            /**
+             * Resolution Status
+             * @default not_evaluable
+             */
+            resolution_status: string;
+            /**
+             * Closure Status
+             * @default not_evaluable
+             */
+            closure_status: string;
+            /**
+             * Ending Type
+             * @default normal
+             */
+            ending_type: string;
+            /** Customer Recovery */
+            customer_recovery?: boolean | null;
+            /**
+             * Customer Observations
+             * @default 0
+             */
+            customer_observations: number;
+            /** Confidence */
+            confidence?: number | null;
             /**
              * Recommended Action
              * @default

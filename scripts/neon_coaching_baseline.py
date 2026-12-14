@@ -22,6 +22,7 @@ from src.agent_performance import (  # noqa: E402
     compute_call_agent_performance,
 )
 from src.analysis.active_listening import ActiveListeningBehaviorAnalyzer  # noqa: E402
+from src.analysis.resolution_probability import ResolutionProbabilityPredictor  # noqa: E402
 from src.caching import AggregateCache, precompute_agent_aggregates  # noqa: E402
 from src.compliance_qa import score_call_with_default_scorecard  # noqa: E402
 from src.core.models import AnalysisContext, Segment  # noqa: E402
@@ -85,6 +86,9 @@ def _convert_turns(case_input: dict[str, Any]) -> tuple[list[dict[str, Any]], di
                         break
                 if not attached:
                     segments[0].setdefault("words", []).append(pw)
+    raw_ending = case_input.get("ending")
+    if isinstance(raw_ending, str) and raw_ending.strip() and segments:
+        segments[-1].setdefault("properties", {})["call_ending"] = raw_ending.strip()
     return segments, {"agent": "agent", "customer": "customer"}
 
 
@@ -206,11 +210,22 @@ def _evaluate_dialogue_or_llm_case(case: dict[str, Any], *, group: str) -> dict[
     segments, role_map = _convert_turns(case["input"])
     sentiments = _stub_sentiment_for_segments(segments)
     perf = compute_call_agent_performance(segments, role_map=role_map, sentiment_results=sentiments)
-    qa = score_call_with_default_scorecard(segments, role_map=role_map, use_llm=False)
+    qa = score_call_with_default_scorecard(
+        segments,
+        role_map=role_map,
+        local_signals={"agent_performance": perf.model_dump(), "sentiment": sentiments},
+        use_llm=False,
+    )
 
     seg_objs = [Segment.from_dict(s) for s in segments]
     listening = ActiveListeningBehaviorAnalyzer().analyze(
         AnalysisContext(segments=seg_objs, results={"role": {"roles": role_map}})
+    )
+    resolution_pred = ResolutionProbabilityPredictor().analyze(
+        AnalysisContext(
+            segments=seg_objs,
+            results={"role": {"roles": role_map}, "sentiment": sentiments},
+        )
     )
 
     criteria_map = {
@@ -231,16 +246,26 @@ def _evaluate_dialogue_or_llm_case(case: dict[str, Any], *, group: str) -> dict[
             gaps.append("closing_passed_despite_unresolved")
         if criteria_status.get("documentation") != "failed":
             gaps.append("negated_documentation_counted_as_passed")
+        if qa.get("resolution_status") != expect["resolution"]:
+            gaps.append("resolution_status_mismatch")
     elif case_id == "K02":
         if criteria_status.get("closing") != "passed":
             gaps.append("closing_false_negative")
         if emp_metric is None or emp_metric.status != expect["empathy"]:
             gaps.append("empathy_applicability_not_distinguished")
-        gaps.append("structured_resolution_status_not_implemented_yet")
+        if criteria_status.get("empathy") != expect["empathy"]:
+            gaps.append("qa_empathy_applicability_mismatch")
+        if qa.get("resolution_status") != expect["resolution"]:
+            gaps.append("structured_resolution_status_mismatch")
     elif case_id == "K03":
         if criteria_status.get("closing") != "passed":
             gaps.append("closing_false_negative")
-        gaps.append("pending_owner_timeframe_not_implemented_yet")
+        if qa.get("resolution_status") != expect["resolution"]:
+            gaps.append("pending_resolution_status_mismatch")
+        if qa.get("resolution_owner") is not expect["owner"]:
+            gaps.append("pending_owner_mismatch")
+        if qa.get("resolution_timeframe") is not expect["timeframe"]:
+            gaps.append("pending_timeframe_mismatch")
     elif case_id == "K04":
         if listening.get("backchannel_count", 0) != expect["agent_backchannels"]:
             gaps.append("customer_word_substring_counted_as_agent_backchannel")
@@ -277,10 +302,40 @@ def _evaluate_dialogue_or_llm_case(case: dict[str, Any], *, group: str) -> dict[
             or perf.agent.compliance_flags
         ):
             gaps.append("fabricated_fallback_scores_for_unknown_agent")
-    elif case_id in {"K11", "K14", "K17"}:
+    elif case_id in {"K11", "K17"}:
         gaps.append("llm_evidence_and_coaching_v2_not_implemented_yet")
-    elif case_id in {"K12", "K13", "K16"}:
-        gaps.append("sequence_aware_resolution_and_ending_status_not_implemented_yet")
+    elif case_id == "K14":
+        if qa.get("resolution_status") != expect["resolution"]:
+            gaps.append("pending_resolution_status_mismatch")
+        if qa.get("resolution_owner") is not expect["owner"]:
+            gaps.append("pending_owner_mismatch")
+        if qa.get("resolution_timeframe") is not expect["timeframe"]:
+            gaps.append("pending_timeframe_mismatch")
+        if (criteria_status.get("closing") == "passed") is not expect["closing_passed"]:
+            gaps.append("closing_passed_mismatch")
+        gaps.append("llm_evidence_and_coaching_v2_not_implemented_yet")
+    elif case_id == "K12":
+        if qa.get("resolution_status") != expect["resolution"]:
+            gaps.append("resolution_status_mismatch")
+        if qa.get("resolution_confirmed") is not expect["confirmed"]:
+            gaps.append("resolution_confirmed_despite_objection")
+    elif case_id == "K13":
+        if qa.get("resolution_status") != expect["resolution"]:
+            gaps.append("resolution_status_mismatch")
+        if (
+            perf.customer.customer_recovery is not expect["customer_recovery"]
+            or resolution_pred.get("customer_recovery") is not expect["customer_recovery"]
+            or resolution_pred.get("resolution_probability") is not None
+            or resolution_pred.get("is_verified_fcr") is not False
+        ):
+            gaps.append("agent_politeness_misattributed_as_customer_recovery")
+    elif case_id == "K16":
+        if qa.get("closure_status") != expect["closing"]:
+            gaps.append("abrupt_ending_closure_status_mismatch")
+        if qa.get("closing_penalty") is not expect["closing_penalty"]:
+            gaps.append("abrupt_ending_penalized_closing")
+        if "closing" in (qa.get("failed_criteria") or []):
+            gaps.append("abrupt_ending_closing_in_failed_criteria")
     elif case_id == "K15":
         qa_emp = criteria_map.get("empathy") or {}
         qa_spans = qa_emp.get("evidence_spans") or []
@@ -310,12 +365,23 @@ def _evaluate_dialogue_or_llm_case(case: dict[str, Any], *, group: str) -> dict[
             "qa_status": qa.get("status"),
             "qa_score": qa.get("overall_qa_score"),
             "closing_status": criteria_status.get("closing"),
+            "closure_status": qa.get("closure_status"),
+            "closing_penalty": qa.get("closing_penalty"),
+            "resolution_status": qa.get("resolution_status"),
+            "resolution_confirmed": qa.get("resolution_confirmed"),
+            "resolution_owner": qa.get("resolution_owner"),
+            "resolution_timeframe": qa.get("resolution_timeframe"),
+            "ending_type": qa.get("ending_type"),
+            "documentation_claim_type": qa.get("documentation_claim_type"),
+            "documentation_crm_verified": qa.get("documentation_crm_verified"),
             "empathy_status": criteria_status.get("empathy"),
             "documentation_status": criteria_status.get("documentation"),
             "agent_talk_ratio": perf.agent.talk_ratio,
             "agent_empathy": perf.agent.empathy_score,
             "agent_questions": agent_questions,
+            "customer_recovery": perf.customer.customer_recovery,
             "customer_resolution_indicators": perf.customer.resolution_indicators,
+            "resolution_probability_coach": resolution_pred.get("resolution_probability"),
             "active_listening_backchannels": listening.get("backchannel_count"),
             "active_listening_score": listening.get("listening_score"),
             "active_listening_tips_count": len(listening.get("tips") or []),

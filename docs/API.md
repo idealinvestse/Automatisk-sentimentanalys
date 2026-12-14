@@ -173,7 +173,7 @@ Transcription endpoints accept `provider`, `cloud_fallback_local`, `diarize`, an
 | POST | `/qa/score` | QA / compliance scoring |
 | POST | `/alerts` | Per-call or aggregate alerts |
 
-Shared flags on Fas 4 bodies: `reanalyze`, `use_mistral_llm`, `deep_analysis`, `llm_model`, `profile`.
+Shared flags on Fas 4 bodies: `reanalyze`, `use_mistral_llm`, `deep_analysis`, `llm_model`, `profile` (plus optional `call_ending`: `normal | recording_cut | dropped_call | handover | missing_ending` on `/analyze_pipeline` and `/qa/score`).
 
 - `reanalyze: false` (default) — reuse per-call report cache before aggregate steps
 - `reanalyze: true` — force fresh `analyze_segments` for every call
@@ -357,7 +357,8 @@ curl -X POST http://localhost:8000/qa/score \
       {"text": "Jag förstår och beklagar besväret.", "speaker": "agent"}
     ],
     "profile": "callcenter",
-    "use_mistral_llm": false
+    "use_mistral_llm": false,
+    "call_ending": "normal"
   }'
 ```
 
@@ -366,18 +367,31 @@ curl -X POST http://localhost:8000/qa/score \
 ```json
 {
   "qa": {
-    "scorecard_name": "standard_support_v1",
+    "scorecard_name": "Standard_Support_QA_v1",
     "overall_qa_score": 82.5,
     "passed": true,
+    "status": "passed",
+    "closure_status": "passed",
+    "closing_penalty": false,
+    "resolution_status": "agent_reported",
+    "resolution_confirmed": false,
+    "ending_type": "normal",
+    "documentation_claim_type": "verbal_mention",
+    "documentation_crm_verified": false,
+    "assessment_method_version": "qa_closure_resolution_v2",
     "risk_level": "low",
-    "passed_criteria": ["greeting", "empathy"],
+    "passed_criteria": ["greeting"],
     "failed_criteria": [],
+    "not_applicable_criteria": ["empathy"],
+    "not_evaluable_criteria": [],
     "criteria_results": [],
     "computed_at": "2026-06-19T12:00:00"
   },
   "timestamp": "2026-06-19T12:00:01.000000+00:00"
 }
 ```
+
+Note: `analyzer_results.resolution_probability` sets `resolution_probability: null` and `calibrated: false`, `is_verified_fcr: false` while exposing conversation-based `resolution_status`, `closure_status`, and versioned `experimental_probability` (`experimental_heuristic_v1`) until calibrated against verified outcomes.
 
 ---
 

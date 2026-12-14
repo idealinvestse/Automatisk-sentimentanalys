@@ -10,8 +10,8 @@ from src.analysis.resolution_probability import ResolutionProbabilityPredictor
 from src.core.models import AnalysisContext, Segment
 
 
-def _seg(text: str, start: float = 0.0, end: float = 1.0) -> Segment:
-    return Segment(text=text, start=start, end=end, speaker="agent")
+def _seg(text: str, start: float = 0.0, end: float = 1.0, speaker: str = "agent") -> Segment:
+    return Segment(text=text, start=start, end=end, speaker=speaker)
 
 
 def test_aspect_empty_segments() -> None:
@@ -49,24 +49,64 @@ def test_empathy_empty_and_positive_language() -> None:
 
 def test_resolution_probability_improving_sentiment() -> None:
     ctx = AnalysisContext(
-        segments=[_seg("a"), _seg("b"), _seg("c"), _seg("d"), _seg("e")],
+        segments=[
+            _seg("Min faktura stämmer inte", speaker="SPEAKER_0"),
+            _seg("Jag ska titta på fakturan direkt", speaker="SPEAKER_1"),
+            _seg("Tack, nu ser den rätt ut", speaker="SPEAKER_0"),
+            _seg("Behöver du något annat?", speaker="SPEAKER_1"),
+            _seg("Nej tack, nu stämmer det.", speaker="SPEAKER_0"),
+        ],
         results={
+            "role": {"roles": {"SPEAKER_0": "customer", "SPEAKER_1": "agent"}},
             "sentiment": [
-                {"label": "negativ"},
-                {"label": "neutral"},
-                {"label": "positiv"},
-                {"label": "positiv"},
-                {"label": "positiv"},
+                {"label": "negativ", "score": 0.9},
+                {"label": "neutral", "score": 0.9},
+                {"label": "positiv", "score": 0.85},
+                {"label": "neutral", "score": 0.9},
+                {"label": "positiv", "score": 0.9},
             ],
             "customer_effort": {"overall_ces": 30},
             "empathy": {"overall_empathy": 70},
         },
     )
     out = ResolutionProbabilityPredictor().analyze(ctx)
-    assert out["resolution_probability"] > 65
+    assert out["resolution_probability"] is None
+    assert out["calibrated"] is False
+    assert out["is_verified_fcr"] is False
+    assert out["experimental_method_version"] == "experimental_heuristic_v1"
+    assert out["experimental_probability"] > 65
+    assert out["factors"]["customer_sentiment_trend"] == "improving"
+    assert out["customer_observations"] == 3
+    assert out["confidence"] == 65
     assert "recommended_action" in out
 
 
-def test_resolution_probability_empty() -> None:
-    out = ResolutionProbabilityPredictor().analyze(AnalysisContext(segments=[]))
-    assert out["resolution_probability"] == 50
+def test_resolution_probability_empty_and_ignores_agent_positivity() -> None:
+    empty = ResolutionProbabilityPredictor().analyze(AnalysisContext(segments=[]))
+    assert empty["resolution_probability"] is None
+    assert empty["experimental_probability"] is None
+    assert empty["calibrated"] is False
+    assert empty["is_verified_fcr"] is False
+    assert empty["resolution_status"] == "not_evaluable"
+
+    # K13-style: negative customer turn + polite positive agent turn
+    ctx = AnalysisContext(
+        segments=[
+            _seg("Det fungerar fortfarande inte.", speaker="customer"),
+            _seg("Perfekt, tack så mycket!", speaker="agent"),
+        ],
+        results={
+            "role": {"roles": {"customer": "customer", "agent": "agent"}},
+            "sentiment": [
+                {"label": "negativ", "score": 0.9},
+                {"label": "positiv", "score": 0.99},
+            ],
+        },
+    )
+    out = ResolutionProbabilityPredictor().analyze(ctx)
+    assert out["resolution_probability"] is None
+    assert out["resolution_status"] == "unresolved"
+    assert out["customer_recovery"] is False
+    assert out["customer_observations"] == 1
+    assert out["factors"]["customer_sentiment_trend"] == "negative"
+    assert out["experimental_probability"] <= 25.0

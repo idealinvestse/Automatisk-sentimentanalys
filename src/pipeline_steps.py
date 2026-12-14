@@ -732,6 +732,8 @@ def _run_fas4_enrichment_body(
             local_signals={
                 "agent_performance": results.get("agent_performance"),
                 "agent_assessment": results.get("agent_assessment"),
+                "sentiment": results.get("sentiment"),
+                "llm": results.get("llm"),
             },
             profile_name=ctx.profile,
             use_llm=use_llm_qa,

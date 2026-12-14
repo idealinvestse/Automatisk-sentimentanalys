@@ -45,6 +45,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any, Literal
 
+from .core.closure_resolution import analyze_closure_and_resolution
 from .core.models import Segment
 from .core.word_turns import (
     build_verified_turn_view,
@@ -260,6 +261,11 @@ def _seg_cache_entry(seg: dict[str, Any] | Segment) -> dict[str, Any]:
     if isinstance(seg, dict):
         props = seg.get("properties")
         timing_known = props.get("timing_known") if isinstance(props, dict) else None
+        call_ending = (
+            props.get("call_ending") or props.get("ending") or props.get("ending_type")
+            if isinstance(props, dict)
+            else None
+        )
         words = [
             (w.get("word"), w.get("speaker"), w.get("start"), w.get("end"), w.get("overlap"))
             for w in (seg.get("words") or [])
@@ -271,10 +277,16 @@ def _seg_cache_entry(seg: dict[str, Any] | Segment) -> dict[str, Any]:
             "start": seg.get("start") if "start" in seg else None,
             "end": seg.get("end") if "end" in seg else None,
             "timing_known": timing_known,
+            "call_ending": call_ending,
             "words": words,
         }
     props = getattr(seg, "properties", None)
     timing_known = props.get("timing_known") if isinstance(props, dict) else None
+    call_ending = (
+        props.get("call_ending") or props.get("ending") or props.get("ending_type")
+        if isinstance(props, dict)
+        else None
+    )
     words = [
         (w.word, w.speaker, w.start, w.end, w.overlap) for w in (getattr(seg, "words", None) or [])
     ]
@@ -284,6 +296,7 @@ def _seg_cache_entry(seg: dict[str, Any] | Segment) -> dict[str, Any]:
         "start": getattr(seg, "start", None),
         "end": getattr(seg, "end", None),
         "timing_known": timing_known,
+        "call_ending": call_ending,
         "words": words,
     }
 
@@ -1082,6 +1095,12 @@ def compute_call_agent_performance(
         method_version=_METRIC_METHOD_VERSION,
     )
 
+    cr_eval = analyze_closure_and_resolution(
+        segments,
+        role_map=role_map,
+        sentiment_results=sentiment_results,
+        view=turn_view,
+    )
     cust_scores: list[float] = []
     frust = 0
     for t in cust_turns:
@@ -1094,12 +1113,14 @@ def compute_call_agent_performance(
     slope: float | None = (
         round(cust_scores[-1] - cust_scores[0], 2) if len(cust_scores) >= 2 else None
     )
-
-    res_ind: float | None = None
-    if cust_turns and turn_view.get("sentiment_provided"):
-        last_cust_texts = [str(t.get("text") or "").lower() for t in reversed(cust_turns)][:2]
-        res_hits = sum(1 for t in last_cust_texts for m in RESOLUTION_MARKERS if m in t)
-        res_ind = round(min(1.0, res_hits / 2.0), 2)
+    res_ind = cr_eval["customer_resolution_indicators"]
+    res_metric = _build_metric_entry(
+        value=res_ind,
+        unit="score_0_1",
+        status="measured" if res_ind is not None else "not_evaluable",
+        reason=None if res_ind is not None else "insufficient_resolution_evidence",
+        observations=len(cust_turns),
+    )
 
     cust_m = CustomerMetrics(
         talk_ratio=ratios["customer_talk_ratio"],
@@ -1108,6 +1129,14 @@ def compute_call_agent_performance(
         frustration_peaks=frust,
         question_count=qdens["customer_question_count"],
         resolution_indicators=res_ind,
+        resolution_status=cr_eval["resolution_status"],
+        resolution_confirmed=bool(cr_eval["resolution_confirmed"]),
+        closure_status=cr_eval["closure_status"],
+        ending_type=cr_eval["ending_type"],
+        pending_owner=cr_eval["resolution_owner"],
+        pending_timeframe=cr_eval["resolution_timeframe"],
+        customer_recovery=cr_eval["customer_recovery"],
+        metrics_v2={"resolution": res_metric},
     )
 
     hints: list[str] = []

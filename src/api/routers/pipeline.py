@@ -115,6 +115,24 @@ def _pipeline_from_request(
     return pipe
 
 
+def _apply_call_ending(
+    segments: list[dict[str, Any]],
+    call_ending: str | None,
+) -> list[dict[str, Any]]:
+    """Attach explicit ``call_ending`` metadata to a shallow copy of the last segment."""
+    if not call_ending or not segments:
+        return segments
+    copied = [dict(seg) if isinstance(seg, dict) else seg for seg in segments]
+    last = copied[-1]
+    if isinstance(last, dict):
+        props = (
+            dict(last.get("properties") or {}) if isinstance(last.get("properties"), dict) else {}
+        )
+        props["call_ending"] = call_ending
+        last["properties"] = props
+    return copied
+
+
 @router.post("/analyze_pipeline", response_model=PipelineResponse)
 async def analyze_pipeline(
     req: PipelineRequest,
@@ -126,18 +144,19 @@ async def analyze_pipeline(
     logger.info("Running full pipeline on %d segment(s)", len(req.segments))
     customer = _resolve_pipeline_customer(req)
     pipe = _pipeline_from_request(req, cache, header_key, customer)
+    segments = _apply_call_ending(req.segments, req.call_ending)
 
     async def _do() -> PipelineResponse:
         report = await asyncio.to_thread(
             pipe.analyze_segments,
-            req.segments,
+            segments,
             req.selected_analyzers,
         )
         stored = persist_call_artifact(
             get_call_store(request),
             status="completed",
             call_id=req.call_id,
-            transcript={"segments": req.segments},
+            transcript={"segments": segments},
             report=report_as_dict(report),
             customer=customer,
             original_filename=req.original_filename,
@@ -632,10 +651,11 @@ async def get_qa_score(
 ) -> QAScoreResponse:
     """Run QA scoring on segments (Fas 4.2 + 4.5.2)."""
     pipe = _fas4_pipeline(req, cache, header_key)
+    segments = _apply_call_ending(req.segments, req.call_ending)
 
     async def _do() -> QAScoreResponse:
         reports, _ = await asyncio.to_thread(
-            resolve_reports, pipe, [req.segments], reanalyze=req.reanalyze
+            resolve_reports, pipe, [segments], reanalyze=req.reanalyze
         )
         report = reports[0]
         qa = report.results.get("qa") or report.results.get("compliance_qa", {})

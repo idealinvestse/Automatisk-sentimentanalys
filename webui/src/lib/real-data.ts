@@ -256,6 +256,7 @@ export function extractEmotionTimeline(
 export interface QaCriterion {
   criterion: string;
   passed: boolean | null;
+  status?: "passed" | "failed" | "not_applicable" | "not_evaluable";
   score: number | null;
   evidence: string;
 }
@@ -274,12 +275,20 @@ export function extractQa(report: PipelineReport): CallQa | null {
   if (!qa) return null;
 
   const criteriaRaw = Array.isArray(qa.criteria_results) ? qa.criteria_results : [];
-  const criteria: QaCriterion[] = criteriaRaw.map((c) => ({
-    criterion: String(c?.description ?? c?.id ?? ""),
-    passed: c?.status === "not_evaluable" ? null : (c?.passed ?? null),
-    score: c?.score == null || c.status === "not_evaluable" ? null : Number(c.score) * 100,
-    evidence: Array.isArray(c?.evidence) ? c.evidence.join("; ") : String(c?.evidence ?? ""),
-  }));
+  const criteria: QaCriterion[] = criteriaRaw.map((c) => {
+    const rawStatus =
+      c?.status === "not_applicable" || c?.status === "not_evaluable" || c?.status === "passed" || c?.status === "failed"
+        ? c.status
+        : undefined;
+    const unmeasured = rawStatus === "not_applicable" || rawStatus === "not_evaluable";
+    return {
+      criterion: String(c?.description ?? c?.id ?? ""),
+      status: rawStatus,
+      passed: unmeasured ? null : (c?.passed ?? null),
+      score: c?.score == null || unmeasured ? null : Number(c.score) * 100,
+      evidence: Array.isArray(c?.evidence) ? c.evidence.join("; ") : String(c?.evidence ?? ""),
+    };
+  });
 
   const complianceFlags = Array.isArray(qa.compliance_flags) ? qa.compliance_flags.map(String) : [];
 

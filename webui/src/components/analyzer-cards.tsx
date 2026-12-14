@@ -620,6 +620,35 @@ export function EmpathyCard({ empathy }: { empathy: EmpathyResult | null }) {
 // ResolutionProbabilityCard — resolution probability
 // ---------------------------------------------------------------------------
 
+const RESOLUTION_STATUS_LABELS: Record<
+  string,
+  { label: string; variant: "success" | "secondary" | "warning" | "destructive" | "outline" }
+> = {
+  confirmed_resolved: { label: "Bekräftat löst", variant: "success" },
+  agent_reported: { label: "Rapporterat av agent", variant: "secondary" },
+  partially_resolved: { label: "Delvis löst", variant: "warning" },
+  pending: { label: "Väntar på återkoppling", variant: "warning" },
+  unresolved: { label: "Olöst", variant: "destructive" },
+  not_evaluable: { label: "Ej bedömbart", variant: "outline" },
+};
+
+const CLOSURE_STATUS_LABELS: Record<
+  string,
+  { label: string; variant: "success" | "warning" | "destructive" | "outline" }
+> = {
+  passed: { label: "Avslut godkänt", variant: "success" },
+  failed: { label: "Avslut underkänt", variant: "destructive" },
+  not_applicable: { label: "Ej tillämpligt", variant: "outline" },
+  not_evaluable: { label: "Ej bedömbart", variant: "outline" },
+};
+
+const ENDING_TYPE_LABELS: Record<string, string> = {
+  recording_cut: "Inspelning avbruten",
+  dropped_call: "Bruten linje",
+  handover: "Vidarekoppling",
+  missing_ending: "Saknad slutdel",
+};
+
 export function ResolutionProbabilityCard({
   resolution,
 }: {
@@ -627,45 +656,67 @@ export function ResolutionProbabilityCard({
 }) {
   if (!resolution) return null;
 
-  const prob = resolution.resolution_probability;
-  const probVariant = prob > 70 ? "success" : prob < 45 ? "destructive" : "warning";
+  const resKey = resolution.resolution_status ?? "not_evaluable";
+  const resInfo = RESOLUTION_STATUS_LABELS[resKey] ?? {
+    label: resKey,
+    variant: "outline" as const,
+  };
+  const closureKey = resolution.closure_status ?? "not_evaluable";
+  const closureInfo = CLOSURE_STATUS_LABELS[closureKey] ?? {
+    label: closureKey,
+    variant: "outline" as const,
+  };
+  const endingLabel =
+    resolution.ending_type && resolution.ending_type !== "normal"
+      ? (ENDING_TYPE_LABELS[resolution.ending_type] ?? resolution.ending_type)
+      : null;
 
   return (
     <Card>
       <CardHeader>
         <CardTitle className="flex items-center gap-2">
           <CheckCircle2 className="size-4" />
-          Lösnings sannolikhet
+          Lösning &amp; avslut
         </CardTitle>
         <CardDescription>
-          Uppskattad sannolikhet att ärendet löses i detta samtal.
+          Samtalsbaserad bedömning (ej verifierad FCR). Numerisk sannolikhet visas inte förrän
+          modellen är kalibrerad.
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
-        <div className="flex items-center justify-between">
-          <div className="flex flex-col gap-1">
-            <span className="text-xs text-muted-foreground">Sannolikhet</span>
-            <span className={`text-2xl font-semibold ${scoreColor(prob)}`}>
-              {Math.round(prob)}%
-            </span>
-          </div>
-          <Badge variant={probVariant}>Konfidens: {resolution.confidence}%</Badge>
+        <div className="flex flex-wrap items-center gap-2">
+          <Badge variant={resInfo.variant}>{resInfo.label}</Badge>
+          <Badge variant={closureInfo.variant}>{closureInfo.label}</Badge>
+          {endingLabel && <Badge variant="outline">{endingLabel}</Badge>}
         </div>
 
-        <div className="rounded-md bg-muted/50 p-2.5">
-          <span className="text-xs text-muted-foreground">Rekommenderad åtgärd</span>
-          <p className="text-sm">{resolution.recommended_action}</p>
+        <div className="text-xs text-muted-foreground">
+          {resolution.calibrated
+            ? `Kalibrerad sannolikhet: ${resolution.resolution_probability ?? "—"}%`
+            : "Sannolikhet ej kalibrerad"}
+          {typeof resolution.customer_observations === "number"
+            ? ` · Kundobservationer: ${resolution.customer_observations}`
+            : ""}
         </div>
+
+        {resolution.recommended_action && (
+          <div className="rounded-md bg-muted/50 p-2.5">
+            <span className="text-xs text-muted-foreground">Rekommenderad åtgärd</span>
+            <p className="text-sm">{resolution.recommended_action}</p>
+          </div>
+        )}
 
         {resolution.factors && Object.keys(resolution.factors).length > 0 && (
           <div className="flex flex-col gap-1">
             <span className="text-xs font-medium text-muted-foreground">Faktorer</span>
-            {Object.entries(resolution.factors).map(([key, value]) => (
-              <div key={key} className="flex items-center justify-between text-xs">
-                <span className="capitalize text-muted-foreground">{key.replace(/_/g, " ")}</span>
-                <span className="font-medium">{String(value)}</span>
-              </div>
-            ))}
+            {Object.entries(resolution.factors)
+              .filter(([, value]) => value !== null && value !== undefined)
+              .map(([key, value]) => (
+                <div key={key} className="flex items-center justify-between text-xs">
+                  <span className="capitalize text-muted-foreground">{key.replace(/_/g, " ")}</span>
+                  <span className="font-medium">{String(value)}</span>
+                </div>
+              ))}
           </div>
         )}
       </CardContent>

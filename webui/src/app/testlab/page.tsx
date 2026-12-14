@@ -431,7 +431,10 @@ export default function TestLabPage() {
                   )}
                   {report.analyzer_results.resolution_probability && (
                     <p className="text-xs text-muted-foreground">
-                      Lösningsgrad: {Math.round(report.analyzer_results.resolution_probability.resolution_probability)}%
+                      Lösningsstatus: {report.analyzer_results.resolution_probability.resolution_status ?? "Ej bedömbart"}
+                      {typeof report.analyzer_results.resolution_probability.experimental_probability === "number"
+                        ? ` · Experimentell heuristik (ej kalibrerad): ${Math.round(report.analyzer_results.resolution_probability.experimental_probability)}%`
+                        : ""}
                     </p>
                   )}
                   {report.analyzer_results.upsell_opportunity && report.analyzer_results.upsell_opportunity.count > 0 && (

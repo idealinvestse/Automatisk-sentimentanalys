@@ -102,8 +102,17 @@ class ComplianceRiskResult(BaseModel):
 class ResolutionProbabilityResult(BaseModel):
     model_config = ConfigDict(extra="allow")
 
-    resolution_probability: float = Field(ge=0, le=100)
-    confidence: float = Field(ge=0, le=100)
+    resolution_probability: float | None = Field(default=None, ge=0, le=100)
+    experimental_probability: float | None = Field(default=None, ge=0, le=100)
+    experimental_method_version: str = "experimental_heuristic_v1"
+    calibrated: bool = False
+    is_verified_fcr: bool = False
+    resolution_status: str = "not_evaluable"
+    closure_status: str = "not_evaluable"
+    ending_type: str = "normal"
+    customer_recovery: bool | None = None
+    customer_observations: int = Field(default=0, ge=0)
+    confidence: float | None = Field(default=None, ge=0, le=100)
     recommended_action: str = ""
 
 

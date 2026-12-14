@@ -247,7 +247,11 @@ export default function CallDetailPage() {
                                 {c.criterion}
                               </span>
                               <span className="shrink-0 text-xs text-muted-foreground">
-                                {c.score === null ? "Ej bedömbart" : Math.round(c.score)}
+                                {c.status === "not_applicable"
+                                  ? "Ej tillämpligt"
+                                  : c.score === null
+                                    ? "Ej bedömbart"
+                                    : Math.round(c.score)}
                               </span>
                             </div>
                             {c.score !== null && <Progress

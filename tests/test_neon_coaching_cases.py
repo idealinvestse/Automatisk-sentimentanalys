@@ -17,10 +17,15 @@ from src.agent_performance import (
 )
 from src.alerting import run_alerts_on_results
 from src.analysis.active_listening import ActiveListeningBehaviorAnalyzer
+from src.analysis.resolution_probability import ResolutionProbabilityPredictor
 from src.api import app
 from src.api.dependencies import get_cache
 from src.caching import AggregateCache, precompute_agent_aggregates
-from src.compliance_qa import score_call_with_default_scorecard
+from src.compliance_qa import QAScorer, score_call_with_default_scorecard
+from src.core.closure_resolution import (
+    analyze_closure_and_resolution,
+    match_phrases_longest_first,
+)
 from src.core.models import AnalysisContext, CallAnalysisReport, Segment, Transcript
 from src.core.word_turns import build_verified_turn_view
 from src.diarization_shadow import run_local_deterministic_eval
@@ -450,10 +455,24 @@ def test_timeseries_and_assignment_cases_loader() -> None:
 def test_baseline_report_is_privacy_safe(tmp_path) -> None:
     report = build_baseline_report()
     assert report["counts"]["total"] == 22
-    assert report["counts"]["pass"] >= 7
+    assert report["counts"]["pass"] >= 13
 
     by_id = {c["id"]: c for c in report["cases"]}
-    for cid in ("K04", "K05", "K06", "K07", "K08", "K09", "K15"):
+    for cid in (
+        "K01",
+        "K02",
+        "K03",
+        "K04",
+        "K05",
+        "K06",
+        "K07",
+        "K08",
+        "K09",
+        "K12",
+        "K13",
+        "K15",
+        "K16",
+    ):
         assert by_id[cid]["status"] == "pass", f"Expected {cid} to pass: {by_id[cid]}"
 
     out_path = write_baseline_report(output_path=tmp_path / "baseline.json")
@@ -467,3 +486,303 @@ def test_baseline_report_is_privacy_safe(tmp_path) -> None:
             utterance = turn[2:].strip()
             if len(utterance) >= 6:
                 assert utterance not in serialized
+
+
+def test_pr03_k01_to_k03_k12_to_k14_k16_direct_and_linguistic_rules() -> None:
+    # K01: premature polite farewell + negated documentation + persisting problem
+    k01 = get_case_by_id("K01")
+    segs1, rmap1 = turns_to_segments(k01["input"])
+    qa1 = score_call_with_default_scorecard(segs1, role_map=rmap1, use_llm=False)
+    crit1 = {c["id"]: c for c in qa1["criteria_results"]}
+    assert qa1["closure_status"] == "failed"
+    assert qa1["closing_penalty"] is True
+    assert crit1["closing"]["passed"] is False
+    assert crit1["documentation"]["passed"] is False
+    assert qa1["documentation_claim_type"] == "negated"
+    assert qa1["documentation_crm_verified"] is False
+    assert qa1["resolution_status"] == "unresolved"
+
+    # K02: completed action + semantic closing check + neutral empathy = not_applicable
+    k02 = get_case_by_id("K02")
+    segs2, rmap2 = turns_to_segments(k02["input"])
+    neut2 = [{"label": "neutral", "score": 0.9}] * len(segs2)
+    perf2 = compute_call_agent_performance(segs2, role_map=rmap2, sentiment_results=neut2)
+    qa2 = score_call_with_default_scorecard(
+        segs2,
+        role_map=rmap2,
+        local_signals={"agent_performance": perf2.model_dump(), "sentiment": neut2},
+        use_llm=False,
+    )
+    crit2 = {c["id"]: c for c in qa2["criteria_results"]}
+    assert qa2["closure_status"] == "passed"
+    assert crit2["closing"]["passed"] is True
+    assert qa2["resolution_status"] == "agent_reported"
+    assert qa2["resolution_confirmed"] is False
+    assert crit2["empathy"]["status"] == "not_applicable"
+    assert "empathy" in qa2["not_applicable_criteria"]
+
+    # K03: open issue with responsible owner + concrete timeframe + semantic closing
+    k03 = get_case_by_id("K03")
+    segs3, rmap3 = turns_to_segments(k03["input"])
+    qa3 = score_call_with_default_scorecard(segs3, role_map=rmap3, use_llm=False)
+    crit3 = {c["id"]: c for c in qa3["criteria_results"]}
+    assert qa3["closure_status"] == "passed"
+    assert crit3["closing"]["passed"] is True
+    assert qa3["resolution_status"] == "pending"
+    assert qa3["resolution_owner"] is True
+    assert qa3["resolution_timeframe"] is True
+    assert crit3["resolution"]["passed"] is True
+
+    # K12: polite "Tack så mycket, men det fungerar fortfarande inte." -> unresolved + not confirmed
+    k12 = get_case_by_id("K12")
+    segs12, rmap12 = turns_to_segments(k12["input"])
+    perf12 = compute_call_agent_performance(
+        segs12,
+        role_map=rmap12,
+        sentiment_results=[{"label": "neutral", "score": 0.8}, {"label": "negativ", "score": 0.9}],
+    )
+    qa12 = score_call_with_default_scorecard(segs12, role_map=rmap12, use_llm=False)
+    assert qa12["resolution_status"] == "unresolved"
+    assert qa12["resolution_confirmed"] is False
+    assert perf12.customer.resolution_indicators == 0.0
+
+    # K13: agent positivity must not simulate customer recovery
+    k13 = get_case_by_id("K13")
+    segs13, rmap13 = turns_to_segments(k13["input"])
+    sents13 = [{"label": "negativ", "score": 0.9}, {"label": "positiv", "score": 0.99}]
+    perf13 = compute_call_agent_performance(segs13, role_map=rmap13, sentiment_results=sents13)
+    res13 = ResolutionProbabilityPredictor().analyze(
+        AnalysisContext(
+            segments=[Segment.from_dict(s) for s in segs13],
+            results={"role": {"roles": rmap13}, "sentiment": sents13},
+        )
+    )
+    qa13 = score_call_with_default_scorecard(
+        segs13,
+        role_map=rmap13,
+        local_signals={"agent_performance": perf13.model_dump(), "sentiment": sents13},
+        use_llm=False,
+    )
+    assert qa13["resolution_status"] == "unresolved"
+    assert perf13.customer.customer_recovery is False
+    assert res13["customer_recovery"] is False
+    assert res13["resolution_probability"] is None
+    assert res13["is_verified_fcr"] is False
+
+    # K14: AUD-14 pending without timeframe + closing failed
+    k14 = get_case_by_id("K14")
+    segs14, rmap14 = turns_to_segments(k14["input"])
+    qa14 = score_call_with_default_scorecard(segs14, role_map=rmap14, use_llm=False)
+    assert qa14["resolution_status"] == "pending"
+    assert qa14["resolution_owner"] is True
+    assert qa14["resolution_timeframe"] is False
+    assert qa14["closure_status"] == "failed"
+
+    # K16: recording_cut -> closure not_evaluable, zero closing penalty
+    k16 = get_case_by_id("K16")
+    segs16, rmap16 = turns_to_segments(k16["input"])
+    qa16 = score_call_with_default_scorecard(segs16, role_map=rmap16, use_llm=False)
+    crit16 = {c["id"]: c for c in qa16["criteria_results"]}
+    assert qa16["ending_type"] == "recording_cut"
+    assert qa16["closure_status"] == "not_evaluable"
+    assert qa16["closing_penalty"] is False
+    assert crit16["closing"]["status"] == "not_evaluable"
+    assert "closing" not in qa16["failed_criteria"]
+
+    # Handover (K20) & Confirmed resolved (K21) controls
+    k20 = get_case_by_id("K20")
+    segs20, rmap20 = turns_to_segments(k20["input"])
+    cr20 = analyze_closure_and_resolution(segs20, role_map=rmap20)
+    assert cr20["ending_type"] == "handover"
+    assert cr20["closure_status"] == "not_applicable"
+    assert cr20["resolution_status"] == "pending"
+    assert cr20["resolution_confirmed"] is False
+
+    k21 = get_case_by_id("K21")
+    segs21, rmap21 = turns_to_segments(k21["input"])
+    cr21 = analyze_closure_and_resolution(segs21, role_map=rmap21)
+    assert cr21["resolution_status"] == "confirmed_resolved"
+    assert cr21["resolution_confirmed"] is True
+    assert cr21["closure_status"] == "passed"
+
+    # Longest-phrase-first prevents double counting "tack" inside "tack så mycket",
+    # and standalone "tack" never counts as a closing check or documentation.
+    pos, neg = match_phrases_longest_first(
+        "Tack så mycket", [("tack", "thanks"), ("tack så mycket", "thanks")]
+    )
+    assert len(pos) == 1 and pos[0]["phrase"].lower() == "tack så mycket" and neg == []
+    alone = analyze_closure_and_resolution(
+        [{"speaker": "customer", "text": "Hjälp?"}, {"speaker": "agent", "text": "Tack."}],
+        role_map={"agent": "agent", "customer": "customer"},
+    )
+    assert alone["closure_status"] == "failed"
+    assert alone["resolution_status"] == "not_evaluable"
+    neg_v2 = analyze_closure_and_resolution(
+        [{"speaker": "agent", "text": "Jag dokumenterar aldrig i systemet."}],
+        role_map={"agent": "agent"},
+    )
+    assert neg_v2["documentation"]["passed"] is False
+    assert neg_v2["documentation"]["claim_type"] == "negated"
+
+
+def test_pr03_pipeline_and_http_qa_score_with_llm_guard(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    from src.pipeline import CallAnalysisPipeline
+
+    def _offline_sentiment(self, ctx):
+        preds = []
+        for s in ctx.segments or []:
+            txt = str(getattr(s, "text", "") or "").lower()
+            if any(w in txt for w in ("fortfarande inte", "kvarstår", "arg")):
+                preds.append({"label": "negativ", "score": 0.9})
+            elif any(w in txt for w in ("perfekt", "tack")):
+                preds.append({"label": "positiv", "score": 0.9})
+            else:
+                preds.append({"label": "neutral", "score": 0.9})
+        return preds
+
+    monkeypatch.setattr("src.analysis.sentiment.SentimentAnalyzer.analyze", _offline_sentiment)
+    monkeypatch.setattr(
+        "src.intent.IntentClassifier.classify_batch",
+        lambda self, texts: [("complaint", 0.9) for _ in texts],
+    )
+
+    client = TestClient(app)
+    http_cache = AggregateCache(cache_dir=str(tmp_path / "pr03_http"))
+    app.dependency_overrides[get_cache] = lambda: http_cache
+    try:
+        for cid, expected_closure, expected_res in (
+            ("K01", "failed", "unresolved"),
+            ("K02", "passed", "agent_reported"),
+            ("K03", "passed", "pending"),
+            ("K12", "failed", "unresolved"),
+            ("K13", "failed", "unresolved"),
+            ("K14", "failed", "pending"),
+            ("K16", "not_evaluable", "not_evaluable"),
+        ):
+            case = get_case_by_id(cid)
+            segs, _rmap = turns_to_segments(case["input"])
+            body: dict[str, Any] = {"segments": segs, "use_mistral_llm": False, "reanalyze": True}
+            if cid == "K16":
+                body["call_ending"] = "recording_cut"
+            resp = client.post("/qa/score", json=body)
+            assert resp.status_code == 200, f"{cid} failed: {resp.text}"
+            qa = resp.json()["qa"]
+            assert qa["closure_status"] == expected_closure, f"{cid}: {qa}"
+            assert qa["resolution_status"] == expected_res, f"{cid}: {qa}"
+
+        # Full pipeline on >=6-segment unresolved K13-style call (passes CCP) with holistic
+        # and QA LLM stubs claiming resolved/confirmed -> both overrides must be blocked
+        k13_long_segs = [
+            {
+                "speaker": "customer",
+                "text": "Hej, jag kan fortfarande inte logga in på mitt konto.",
+            },
+            {"speaker": "agent", "text": "Hej! Låt mig kontrollera vad som har hänt med kontot."},
+            {"speaker": "customer", "text": "Det har varit trasigt sedan igår kväll tyvärr."},
+            {"speaker": "agent", "text": "Kan du prova att uppdatera sidan igen nu?"},
+            {"speaker": "customer", "text": "Nej, det fungerar fortfarande inte alls för mig."},
+            {"speaker": "agent", "text": "Perfekt, tack så mycket för att du hörde av dig!"},
+        ]
+
+        class _MockHolisticClient:
+            def structured_chat(self, **_kwargs):
+                return {
+                    "score": 0.95,
+                    "passed": True,
+                    "evidence": ["Tack"],
+                    "reason": "Löst",
+                }, {"cost_usd": 0.0}
+
+        monkeypatch.setattr(
+            "src.pipeline_steps.run_llm_holistic",
+            lambda *a, **k: {
+                "meta": {"llm_used": True, "provider": "openrouter"},
+                "root_cause": {"primary_cause": "test", "customer_unresolved": False},
+                "agent_assessment": {"empathy_score": 0.8},
+            },
+        )
+        monkeypatch.setattr("src.pipeline_steps._llm_credentials_available", lambda _ctx: True)
+        monkeypatch.setattr(
+            "src.pipeline_steps._resolve_mistral_compat_client",
+            lambda _ctx, segment_count=0: (_MockHolisticClient(), "stub-model"),
+        )
+
+        pipe = CallAnalysisPipeline(
+            profile="callcenter",
+            cache=http_cache,
+            use_mistral_llm=True,
+            llm_api_key="test-key",
+        )
+        rep13 = pipe.analyze_segments(
+            k13_long_segs,
+            selected_analyzers=[
+                "sentiment",
+                "role",
+                "customer_effort",
+                "empathy",
+                "resolution_probability",
+            ],
+        )
+        assert rep13.results["qa"]["resolution_status"] == "unresolved"
+        assert rep13.results["qa"]["resolution_confirmed"] is False
+        assert "resolution:unresolved_objection" in rep13.results["qa"]["llm_override_blocked"]
+        assert "holistic_llm:unresolved_objection" in rep13.results["qa"]["llm_override_blocked"]
+        assert rep13.results["resolution_probability"]["resolution_probability"] is None
+        assert rep13.results["resolution_probability"]["customer_recovery"] is False
+
+        # Segment routing boundary invariance (3 vs 4, 5 vs 6) preserved
+        pipe_route = CallAnalysisPipeline(
+            profile="callcenter", cache=http_cache, use_mistral_llm=False
+        )
+        segs_3 = [
+            {"speaker": "customer", "text": "Hej."},
+            {"speaker": "agent", "text": "Hej."},
+            {"speaker": "customer", "text": "Tack."},
+        ]
+        segs_4 = segs_3 + [{"speaker": "agent", "text": "Behöver du mer hjälp?"}]
+        r3 = pipe_route.analyze_segments(segs_3).results["analyzer_routing"]
+        r4 = pipe_route.analyze_segments(segs_4).results["analyzer_routing"]
+        assert "active_listening" not in r3["runtime_selected"]
+        assert "active_listening" in r4["runtime_selected"]
+
+        from src.pipeline_steps import PipelineLLMContext, should_use_any_llm
+
+        llm_ctx = PipelineLLMContext(
+            profile="callcenter",
+            provider="openrouter",
+            use_mistral_llm=False,
+            deep_analysis=False,
+            llm_model=None,
+            llm_api_key=None,
+            groq_eu_residency=False,
+        )
+        assert should_use_any_llm(k13_long_segs[:5], llm_ctx) is False
+        assert should_use_any_llm(k13_long_segs, llm_ctx) is True
+    finally:
+        app.dependency_overrides.pop(get_cache, None)
+
+
+def test_pr03_with_llm_qa_cannot_bypass_confirmation_requirement(tmp_path) -> None:
+    """K02 remains agent_reported (not confirmed_resolved) even when stub LLM approves resolution."""
+
+    class _StubQAClient:
+        def structured_chat(self, **_kwargs):
+            return {
+                "score": 0.95,
+                "passed": True,
+                "evidence": ["Jag har nu avslutat abonnemanget"],
+                "reason": "Godkänd",
+            }, {"cost_usd": 0.0}
+
+    class _StubAnalyzer:
+        client = _StubQAClient()
+
+    scorer = QAScorer(scorecard_path="standard_support_v1", analyzer=_StubAnalyzer())
+    k02 = get_case_by_id("K02")
+    segs2, rmap2 = turns_to_segments(k02["input"])
+    qa = scorer.score_conversation(segs2, role_map=rmap2)
+    assert qa.resolution_status == "agent_reported"
+    assert qa.resolution_confirmed is False
+    assert qa.closure_status == "passed"

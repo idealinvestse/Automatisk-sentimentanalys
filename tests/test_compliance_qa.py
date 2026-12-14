@@ -142,6 +142,81 @@ class TestComplianceQA:
         assert tone.score <= 0.4
         assert tone.passed is False
 
+    def test_standard_scorecard_preserves_weights_and_not_applicable_coverage(self) -> None:
+        card = load_scorecard("standard_support_v1")
+        criteria = card.get("criteria") or []
+        assert len(criteria) == 8
+        assert sum(float(c["weight"]) for c in criteria) == 100.0
+        assert card.get("assessment_method_version") == "qa_closure_resolution_v2"
+
+        qa = QAScorer(scorecard_path="standard_support_v1").score_conversation(
+            [
+                {"speaker": "customer", "text": "Avsluta mitt abonnemang."},
+                {
+                    "speaker": "agent",
+                    "text": "Hej! Jag har nu avslutat abonnemanget. Jag antecknar ärendet. Behöver du hjälp med något ytterligare?",
+                },
+                {"speaker": "customer", "text": "Nej, det var allt."},
+            ],
+            role_map={"agent": "agent", "customer": "customer"},
+            local_signals={
+                "agent_performance": {
+                    "agent": {"metrics_v2": {"empathy": {"status": "not_applicable"}}}
+                }
+            },
+        )
+        assert qa.assessment_method_version == "qa_closure_resolution_v2"
+        assert "empathy" in qa.not_applicable_criteria
+        # Evaluable weight is 100 - 20 (empathy) - 35 (llm criteria) = 45; applicable weight = 80
+        assert qa.coverage == 0.562
+
+    def test_llm_resolution_guard_blocks_unresolved_and_incomplete_pending(self) -> None:
+        class _OverOptimisticClient:
+            def structured_chat(self, **_kwargs):
+                return {
+                    "score": 0.95,
+                    "passed": True,
+                    "evidence": ["Tack"],
+                    "reason": "Löst",
+                }, {"cost_usd": 0.0}
+
+        class _StubAnalyzer:
+            client = _OverOptimisticClient()
+
+        scorer = QAScorer(scorecard_path="standard_support_v1", analyzer=_StubAnalyzer())
+
+        unresolved_qa = scorer.score_conversation(
+            [
+                {"speaker": "agent", "text": "Kan du testa igen?"},
+                {
+                    "speaker": "customer",
+                    "text": "Tack så mycket, men det fungerar fortfarande inte.",
+                },
+            ],
+            role_map={"agent": "agent", "customer": "customer"},
+        )
+        res_crit = next(c for c in unresolved_qa.criteria_results if c.id == "resolution")
+        assert res_crit.passed is False
+        assert res_crit.score <= 0.2
+        assert unresolved_qa.resolution_status == "unresolved"
+        assert unresolved_qa.resolution_confirmed is False
+        assert "resolution:unresolved_objection" in unresolved_qa.llm_override_blocked
+
+        pending_no_tf_qa = scorer.score_conversation(
+            [
+                {"speaker": "customer", "text": "När får jag besked om fakturan?"},
+                {"speaker": "agent", "text": "Jag återkommer."},
+                {"speaker": "customer", "text": "Men när då?"},
+            ],
+            role_map={"agent": "agent", "customer": "customer"},
+        )
+        res_pend = next(c for c in pending_no_tf_qa.criteria_results if c.id == "resolution")
+        assert res_pend.passed is False
+        assert res_pend.score <= 0.4
+        assert pending_no_tf_qa.resolution_status == "pending"
+        assert pending_no_tf_qa.resolution_timeframe is False
+        assert "resolution:incomplete_pending" in pending_no_tf_qa.llm_override_blocked
+
 
 class TestPiiSafetyInLlmQaPath:
     """Fas A regression tests: PII redaction must not leak unredacted data to LLM."""

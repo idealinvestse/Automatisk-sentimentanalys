@@ -782,8 +782,29 @@ class CustomerMetrics(BaseModel):
         default=None,
         ge=0.0,
         le=1.0,
-        description="Signals of resolution (thanks, 'det var bra', resolved language at end).",
+        description="Signals of resolution (1.0=confirmed_resolved, 0.5=partially_resolved, 0.0=unresolved/pending/agent_reported, None=not_evaluable).",
     )
+    resolution_status: Literal[
+        "confirmed_resolved",
+        "agent_reported",
+        "partially_resolved",
+        "pending",
+        "unresolved",
+        "not_evaluable",
+    ] = "not_evaluable"
+    resolution_confirmed: bool = False
+    closure_status: Literal["passed", "failed", "not_applicable", "not_evaluable"] = "not_evaluable"
+    ending_type: Literal[
+        "normal",
+        "recording_cut",
+        "dropped_call",
+        "handover",
+        "missing_ending",
+    ] = "normal"
+    pending_owner: bool | None = None
+    pending_timeframe: bool | None = None
+    customer_recovery: bool | None = None
+    method_version: str = "closure_resolution_v2"
     metrics_v2: dict[str, MeasuredMetric] = Field(default_factory=dict)
 
 

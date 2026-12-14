@@ -35,12 +35,14 @@ export default function OverviewPage() {
     .map((r) => extractUpsell(r.report)?.count ?? 0);
   const totalUpsellOpps = upsellCounts.reduce((s, v) => s + v, 0);
 
-  const resolutionProbs = reports
-    .map((r) => extractResolutionProbability(r.report)?.resolution_probability)
-    .filter((v): v is number => typeof v === "number");
-  const avgResolution = resolutionProbs.length > 0
-    ? resolutionProbs.reduce((s, v) => s + v, 0) / resolutionProbs.length
-    : null;
+  const resolutionStatuses = reports
+    .map((r) => extractResolutionProbability(r.report)?.resolution_status)
+    .filter((v): v is string => typeof v === "string" && v !== "not_evaluable");
+  const resolvedLikeCount = resolutionStatuses.filter(
+    (s) => s === "confirmed_resolved" || s === "agent_reported",
+  ).length;
+  const resolutionSummary =
+    resolutionStatuses.length > 0 ? `${resolvedLikeCount}/${resolutionStatuses.length} hanterade` : "Ej kalibrerad";
 
   return (
     <div className="flex flex-col gap-6">
@@ -126,11 +128,11 @@ export default function OverviewPage() {
               hint="Identifierade tillfällen"
             />
             <KpiCard
-              label="Snitt lösningsgrad"
-              value={avgResolution !== null ? `${Math.round(avgResolution)}%` : "—"}
+              label="Lösningsstatus"
+              value={resolutionSummary}
               icon={CheckCircle2}
-              tone={avgResolution !== null ? (avgResolution > 60 ? "success" : "warning") : "default"}
-              hint="Sannolikhet för resolution"
+              tone={resolutionStatuses.length > 0 && resolvedLikeCount > 0 ? "success" : "default"}
+              hint="Samtalsbaserad status (ej verifierad FCR)"
             />
           </div>
 

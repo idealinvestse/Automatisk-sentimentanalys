@@ -9,6 +9,7 @@
 
 name: "Standard_Support_QA_v1"
 version: "1.0"
+assessment_method_version: "qa_closure_resolution_v2"
 description: "Grundläggande QA för kundtjänst/support. 100% täckning mål."
 overall_pass_threshold: 75   # 0-100
 
@@ -32,7 +33,8 @@ criteria:
     description: "Agent driver mot lösning och ger konkret nästa steg eller bekräftelse"
     weight: 15
     detection_method: "hybrid"
-    prompt_hint: "Leta efter konkreta erbjudanden, 'jag fixar', 'jag återkommer med', 'det här ska vi lösa' eller tydlig hänvisning till åtgärd."
+    prompt_hint: "Skilj kundbekräftad lösning, agentrapporterad åtgärd, väntande ärende med ansvarig och tidsram samt olösta invändningar. Ett enstaka 'tack' ger inte bekräftad lösning."
+    evaluation_mode: "sequence_resolution_v2"
 
   - id: "no_promises_broken"
     description: "Agent lovar inte saker som inte kan hållas (inga falska garantier)"
@@ -45,7 +47,18 @@ criteria:
     description: "Agent avslutar samtalet korrekt med sammanfattning och fråga om mer hjälp"
     weight: 10
     detection_method: "rule-based"
-    keywords: ["finns det något mer", "annat jag kan hjälpa", "tack för samtalet", "ha en bra dag", "återkom gärna"]
+    evaluation_mode: "sequence_closing_v2"
+    keywords:
+      - "finns det något mer"
+      - "annat jag kan hjälpa"
+      - "behöver du hjälp med något ytterligare"
+      - "är det något annat du undrar"
+      - "är det något mer"
+      - "något mer du undrar"
+      - "har du några fler frågor"
+      - "tack för samtalet"
+      - "ha en bra dag"
+      - "återkom gärna"
 
   - id: "compliance_script"
     description: "Följer obligatoriska script-frågor / disclosure om tillämpligt (t.ex. inspelning, ID-kontroll)"
@@ -61,7 +74,8 @@ criteria:
 
   - id: "documentation"
     speaker_role: "agent"
-    description: "Agent dokumenterar ärendet korrekt (omnämner case/ärendenummer eller anteckning)"
+    description: "Agent dokumenterar ärendet korrekt (muntlig uppgift i samtalet, ej verifierad CRM-registrering)"
     weight: 10
     detection_method: "rule-based"
-    keywords: ["ärende", "case", "ärendenummer", "antecknar", "registrerar", "loggar"]
+    evaluation_mode: "negation_aware_verbal_v2"
+    keywords: ["ärende", "case", "ärendenummer", "antecknar", "registrerar", "loggar", "dokumenterar", "noterar"]

@@ -123,5 +123,9 @@ def turns_to_segments(case_input: dict[str, Any]) -> tuple[list[dict[str, Any]],
                 if not attached:
                     segments[0].setdefault("words", []).append(pw)
 
+    raw_ending = case_input.get("ending")
+    if isinstance(raw_ending, str) and raw_ending.strip() and segments:
+        segments[-1].setdefault("properties", {})["call_ending"] = raw_ending.strip()
+
     role_map = {"agent": "agent", "customer": "customer"}
     return segments, role_map

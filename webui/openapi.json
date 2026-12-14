@@ -5415,6 +5415,25 @@
             ],
             "title": "Call Id",
             "description": "Server-issued call id from POST /transcribe; reused for report persistence"
+          },
+          "call_ending": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "normal",
+                  "recording_cut",
+                  "dropped_call",
+                  "handover",
+                  "missing_ending"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Call Ending",
+            "description": "Optional explicit call ending classification (e.g. recording_cut, dropped_call, handover)."
           }
         },
         "type": "object",
@@ -5700,6 +5719,25 @@
             "type": "string",
             "title": "Profile",
             "default": "callcenter"
+          },
+          "call_ending": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "normal",
+                  "recording_cut",
+                  "dropped_call",
+                  "handover",
+                  "missing_ending"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Call Ending",
+            "description": "Optional explicit call ending classification (e.g. recording_cut, dropped_call, handover)."
           }
         },
         "type": "object",
@@ -5730,14 +5768,83 @@
       "ResolutionProbabilityResult": {
         "properties": {
           "resolution_probability": {
-            "type": "number",
-            "title": "Resolution Probability",
-            "default": 50.0
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolution Probability"
+          },
+          "experimental_probability": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Experimental Probability"
+          },
+          "experimental_method_version": {
+            "type": "string",
+            "title": "Experimental Method Version",
+            "default": "experimental_heuristic_v1"
+          },
+          "calibrated": {
+            "type": "boolean",
+            "title": "Calibrated",
+            "default": false
+          },
+          "is_verified_fcr": {
+            "type": "boolean",
+            "title": "Is Verified Fcr",
+            "default": false
+          },
+          "resolution_status": {
+            "type": "string",
+            "title": "Resolution Status",
+            "default": "not_evaluable"
+          },
+          "closure_status": {
+            "type": "string",
+            "title": "Closure Status",
+            "default": "not_evaluable"
+          },
+          "ending_type": {
+            "type": "string",
+            "title": "Ending Type",
+            "default": "normal"
+          },
+          "customer_recovery": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Customer Recovery"
+          },
+          "customer_observations": {
+            "type": "integer",
+            "title": "Customer Observations",
+            "default": 0
           },
           "confidence": {
-            "type": "integer",
-            "title": "Confidence",
-            "default": 30
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confidence"
           },
           "recommended_action": {
             "type": "string",

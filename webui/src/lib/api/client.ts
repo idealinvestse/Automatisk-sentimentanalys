@@ -250,8 +250,17 @@ export interface EmpathyResult {
 }
 
 export interface ResolutionProbabilityResult {
-  resolution_probability: number;
-  confidence: number;
+  resolution_probability: number | null;
+  experimental_probability?: number | null;
+  experimental_method_version?: string;
+  calibrated?: boolean;
+  is_verified_fcr?: boolean;
+  resolution_status?: string;
+  closure_status?: string;
+  ending_type?: string;
+  customer_recovery?: boolean | null;
+  customer_observations?: number;
+  confidence?: number | null;
   recommended_action: string;
   factors: Record<string, unknown>;
 }
@@ -473,7 +482,17 @@ export interface QaAssessment {
   status?: "passed" | "failed" | "not_evaluable";
   coverage?: number;
   not_evaluable_reason?: string | null;
+  not_applicable_criteria?: string[];
   not_evaluable_criteria?: string[];
+  closure_status?: string;
+  closure_reason?: string | null;
+  closing_penalty?: boolean;
+  resolution_status?: string;
+  resolution_confirmed?: boolean;
+  ending_type?: string;
+  documentation_claim_type?: string;
+  documentation_crm_verified?: boolean;
+  assessment_method_version?: string;
   criteria_results?: unknown[];
   compliance_flags?: unknown[];
   [key: string]: unknown;

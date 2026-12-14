@@ -507,6 +507,12 @@ class PipelineRequest(BaseModel):
         None,
         description="Server-issued call id from POST /transcribe; reused for report persistence",
     )
+    call_ending: (
+        Literal["normal", "recording_cut", "dropped_call", "handover", "missing_ending"] | None
+    ) = Field(
+        None,
+        description="Optional explicit call ending classification (e.g. recording_cut, dropped_call, handover).",
+    )
 
     @field_validator("segments")
     @classmethod
@@ -767,8 +773,17 @@ class EmpathyResult(BaseModel):
 class ResolutionProbabilityResult(BaseModel):
     """Output from the `resolution_probability` analyzer."""
 
-    resolution_probability: float = 50.0
-    confidence: int = 30
+    resolution_probability: float | None = None
+    experimental_probability: float | None = None
+    experimental_method_version: str = "experimental_heuristic_v1"
+    calibrated: bool = False
+    is_verified_fcr: bool = False
+    resolution_status: str = "not_evaluable"
+    closure_status: str = "not_evaluable"
+    ending_type: str = "normal"
+    customer_recovery: bool | None = None
+    customer_observations: int = 0
+    confidence: float | None = None
     recommended_action: str = ""
     factors: dict[str, Any] = Field(default_factory=dict)
 
@@ -1261,6 +1276,12 @@ class HotTopicsResponse(BaseModel):
 class QAScoreRequest(Fas4LlmFlags):
     segments: list[dict[str, Any]]
     profile: str = "callcenter"
+    call_ending: (
+        Literal["normal", "recording_cut", "dropped_call", "handover", "missing_ending"] | None
+    ) = Field(
+        None,
+        description="Optional explicit call ending classification (e.g. recording_cut, dropped_call, handover).",
+    )
 
     @field_validator("segments")
     @classmethod
