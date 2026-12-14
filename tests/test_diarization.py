@@ -128,6 +128,20 @@ def test_overlapping_speakers_are_flagged() -> None:
     assert row["overlap"] and row["overlap_speakers"] == ["A", "B"]
 
 
+def _force_sherpa_onnx_importable(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make sherpa-onnx look installed regardless of the host environment.
+
+    CI's test job does not install the optional ``diarize-onnx`` extra, so
+    without this the pipeline stops at ``sherpa_onnx_not_installed`` before
+    weights/checksum handling — the behavior these tests actually cover.
+    Weights resolution runs before any sherpa API use, so a stub suffices.
+    """
+    from types import SimpleNamespace
+
+    monkeypatch.setattr("src.diarization._HAS_SHERPA_ONNX", True)
+    monkeypatch.setattr("src.diarization.sherpa_onnx", SimpleNamespace())
+
+
 class TestSherpaOnnxAndPyannoteHardening:
     def test_sherpa_onnx_missing_package_falls_back_to_unknown_with_reason(
         self, monkeypatch: pytest.MonkeyPatch
@@ -148,15 +162,20 @@ class TestSherpaOnnxAndPyannoteHardening:
         assert res.speaker_assigned is False
         assert res.reason == "sherpa_onnx_not_installed"
 
-    def test_sherpa_onnx_missing_weights_falls_back_to_unknown_with_reason(self, tmp_path) -> None:
+    def test_sherpa_onnx_missing_weights_falls_back_to_unknown_with_reason(
+        self, tmp_path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         from src.diarization import clear_diarization_cache
 
         clear_diarization_cache()
+        _force_sherpa_onnx_importable(monkeypatch)
         dp = DiarizationPipeline(backend="sherpa_onnx", model_dir=tmp_path)
         assert dp.backend == "heuristic"
         assert dp.init_error == "missing_diarization_weights"
 
-    def test_sherpa_onnx_checksum_mismatch_rejected(self, tmp_path) -> None:
+    def test_sherpa_onnx_checksum_mismatch_rejected(
+        self, tmp_path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         from src.diarization import clear_diarization_cache
         from src.install.diarization_assets import (
             SHERPA_EMBEDDING_ARTIFACT,
@@ -164,6 +183,7 @@ class TestSherpaOnnxAndPyannoteHardening:
         )
 
         clear_diarization_cache()
+        _force_sherpa_onnx_importable(monkeypatch)
         seg_file = tmp_path / SHERPA_SEGMENTATION_ARTIFACT.extracted_relpath
         seg_file.parent.mkdir(parents=True, exist_ok=True)
         seg_file.write_bytes(b"seg-bytes")
