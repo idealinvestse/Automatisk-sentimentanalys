@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { Users, AlertTriangle, WifiOff, Info } from "lucide-react";
 
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
@@ -8,6 +9,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { EmptyState } from "@/components/empty-state";
 import { useDemoReports } from "@/hooks/use-demo-reports";
 import { useAgentPerformance } from "@/hooks/use-agent-performance";
+import type { CoachingV2Recommendation } from "@/lib/api/client";
+import { extractCoachingV2, type RealCall } from "@/lib/real-data";
 
 const TREND_LABEL: Record<string, string> = {
   improving: "Förbättring",
@@ -21,6 +24,44 @@ const TREND_REASON_LABEL: Record<string, string> = {
   missing_occurred_at: "Saknar samtalstidpunkt",
   insufficient_observations: "Färre än 4 empatimätningar",
 };
+
+const PRIORITY_RANK: Record<string, number> = { high: 0, medium: 1, low: 2 };
+const PRIORITY_LABEL: Record<string, string> = { high: "Hög", medium: "Medel", low: "Låg" };
+
+function eligibleAgentReports(
+  agentName: string,
+  reports: RealCall[],
+  usingLiveData: boolean,
+): RealCall[] {
+  if (!usingLiveData) {
+    return reports.filter((r) => r.transcript.meta.agent === agentName);
+  }
+  return reports.filter((r) => {
+    const id =
+      (typeof r.transcript.meta.agent_id === "string" ? r.transcript.meta.agent_id.trim() : "") ||
+      (typeof r.report.agent_id === "string" ? r.report.agent_id.trim() : "");
+    const status = r.transcript.meta.assignment_status ?? r.report.assignment_status;
+    return id === agentName && status === "verified";
+  });
+}
+
+function collectAgentCoachingFocus(
+  agentName: string,
+  reports: RealCall[],
+  usingLiveData: boolean,
+): Array<{ callId: string; rec: CoachingV2Recommendation }> {
+  const items: Array<{ callId: string; rec: CoachingV2Recommendation }> = [];
+  for (const call of eligibleAgentReports(agentName, reports, usingLiveData)) {
+    const v2 = extractCoachingV2(call.report);
+    if (!v2) continue;
+    for (const rec of v2.verified_llm_recommendations) {
+      items.push({ callId: call.transcript.id, rec });
+    }
+  }
+  return items
+    .sort((a, b) => (PRIORITY_RANK[a.rec.priority] ?? 9) - (PRIORITY_RANK[b.rec.priority] ?? 9))
+    .slice(0, 2);
+}
 
 export default function AgentsPage() {
   const { calls, reports, isLoading: reportsLoading, isError, usingLiveData } = useDemoReports();
@@ -173,6 +214,61 @@ export default function AgentsPage() {
                     </Badge>
                   </div>
                 ) : null}
+
+                {(() => {
+                  const focusItems = collectAgentCoachingFocus(
+                    agent.agent,
+                    reports,
+                    usingLiveData,
+                  );
+                  return (
+                    <div
+                      className="col-span-2 flex flex-col gap-2 border-t border-border pt-2"
+                      data-testid={`agent-coaching-focus-${agent.agent}`}
+                    >
+                      <span className="text-xs font-medium text-muted-foreground">
+                        Coachningsfokus ({agent.verifiedHistory ? "verifierade samtal" : "urval"})
+                      </span>
+                      {focusItems.length === 0 ? (
+                        <span className="text-xs text-muted-foreground">
+                          Inga verifierade modellråd för denna telefonist ännu.
+                        </span>
+                      ) : (
+                        focusItems.map(({ callId, rec }) => {
+                          const anchorTurn =
+                            rec.evidence_refs[0]?.turn_id ?? rec.reviewed_range[0] ?? null;
+                          return (
+                            <div
+                              key={`${callId}-${rec.id}`}
+                              className="flex flex-col gap-1 rounded border p-2 text-xs"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-1">
+                                <div className="flex flex-wrap items-center gap-1">
+                                  <Badge variant="outline" className="text-[10px]">
+                                    {PRIORITY_LABEL[rec.priority] ?? rec.priority}
+                                  </Badge>
+                                  <Badge variant="secondary" className="text-[10px]">
+                                    {rec.source === "llm" ? "LLM" : rec.source === "rule" ? "Regel" : "Granskad"}
+                                  </Badge>
+                                </div>
+                                {anchorTurn ? (
+                                  <Link
+                                    href={`/calls/${callId}?turn=${encodeURIComponent(anchorTurn)}`}
+                                    data-testid={`agent-coaching-link-${callId}-${anchorTurn}`}
+                                    className="font-mono text-[11px] font-medium text-primary hover:underline"
+                                  >
+                                    Öppna {callId} · {anchorTurn}
+                                  </Link>
+                                ) : null}
+                              </div>
+                              <p className="text-foreground">{rec.observation}</p>
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+                  );
+                })()}
               </CardContent>
             </Card>
           ))}

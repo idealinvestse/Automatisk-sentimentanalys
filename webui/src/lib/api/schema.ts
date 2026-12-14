@@ -1527,6 +1527,7 @@ export interface components {
             root_cause?: components["schemas"]["RootCauseResult"] | components["schemas"]["UnavailableResult"] | null;
             /** Actionable Coaching */
             actionable_coaching?: components["schemas"]["CoachingResult"] | components["schemas"]["UnavailableResult"] | null;
+            coaching_v2?: components["schemas"]["CoachingV2Result"] | null;
             customer_effort?: components["schemas"]["CustomerEffortResult"] | null;
             active_listening?: components["schemas"]["ActiveListeningResult"] | null;
             /** Empathy */
@@ -2023,6 +2024,36 @@ export interface components {
                 [key: string]: unknown;
             }[] | null;
         };
+        /**
+         * CoachingEvidenceRefPayload
+         * @description Verified turn/quote reference backing a coaching item.
+         */
+        CoachingEvidenceRefPayload: {
+            /** Turn Id */
+            turn_id: string;
+            /**
+             * Role
+             * @default unknown
+             * @enum {string}
+             */
+            role: "agent" | "customer" | "unknown";
+            /** Quote */
+            quote: string;
+            /** Speaker Source */
+            speaker_source?: string | null;
+            /** Start */
+            start?: number | null;
+            /** End */
+            end?: number | null;
+            /**
+             * Timing Source
+             * @default missing
+             * @enum {string}
+             */
+            timing_source: "word_timestamps" | "segment_fallback" | "missing";
+            /** Segment Indices */
+            segment_indices?: number[];
+        };
         /** CoachingInsightItem */
         CoachingInsightItem: {
             /** Rule Id */
@@ -2051,6 +2082,208 @@ export interface components {
              * @default 0
              */
             insight_count: number;
+        };
+        /**
+         * CoachingV2Conflict
+         * @description Conflicting local/LLM/QA signal flagged for coach review.
+         */
+        CoachingV2Conflict: {
+            /** Code */
+            code: string;
+            /** Summary */
+            summary: string;
+            /** Signals */
+            signals?: string[];
+            /**
+             * Requires Coach Review
+             * @default true
+             */
+            requires_coach_review: boolean;
+        };
+        /**
+         * CoachingV2Limitation
+         * @description Explicit limitation / honest degradation note for the coaching view.
+         */
+        CoachingV2Limitation: {
+            /** Code */
+            code: string;
+            /** Message */
+            message: string;
+            /**
+             * Source
+             * @default system
+             * @enum {string}
+             */
+            source: "system" | "llm" | "rule";
+        };
+        /**
+         * CoachingV2LocalObservation
+         * @description Deterministic rule-based coaching observation.
+         */
+        CoachingV2LocalObservation: {
+            /** Id */
+            id: string;
+            /** Rule Id */
+            rule_id: string;
+            /**
+             * Category
+             * @default general
+             */
+            category: string;
+            /**
+             * Priority
+             * @default medium
+             * @enum {string}
+             */
+            priority: "high" | "medium" | "low";
+            /** Observation */
+            observation: string;
+            /** Evidence Refs */
+            evidence_refs?: components["schemas"]["CoachingEvidenceRefPayload"][];
+            /**
+             * Source
+             * @default rule
+             * @constant
+             */
+            source: "rule";
+            /**
+             * Review Status
+             * @default pending
+             * @enum {string}
+             */
+            review_status: "pending" | "accepted" | "modified" | "rejected";
+        };
+        /**
+         * CoachingV2Recommendation
+         * @description Verified recommendation entry in `coaching_v2`.
+         */
+        CoachingV2Recommendation: {
+            /** Id */
+            id: string;
+            /** Category */
+            category: string;
+            /**
+             * Priority
+             * @enum {string}
+             */
+            priority: "high" | "medium" | "low";
+            /** Observation */
+            observation: string;
+            /** Evidence Refs */
+            evidence_refs?: components["schemas"]["CoachingEvidenceRefPayload"][];
+            /** Reviewed Range */
+            reviewed_range?: string[];
+            /** Alternative */
+            alternative?: string | null;
+            /** Potential Impact */
+            potential_impact?: string | null;
+            /** Exercise */
+            exercise: string;
+            /** Follow Up Metric */
+            follow_up_metric: string;
+            /**
+             * Source
+             * @default llm
+             * @enum {string}
+             */
+            source: "llm" | "rule" | "human";
+            /**
+             * Review Status
+             * @default pending
+             * @enum {string}
+             */
+            review_status: "pending" | "accepted" | "modified" | "rejected";
+            /**
+             * Verified
+             * @default true
+             */
+            verified: boolean;
+            /** Verification Note */
+            verification_note?: string | null;
+        };
+        /**
+         * CoachingV2Result
+         * @description Typed coaching view contract separating verified LLM, rules, strengths, conflicts, and limitations.
+         */
+        CoachingV2Result: {
+            /**
+             * Method Version
+             * @default coaching_v2
+             */
+            method_version: string;
+            /**
+             * Max Primary Recommendations
+             * @default 2
+             */
+            max_primary_recommendations: number;
+            /**
+             * Llm Used
+             * @default false
+             */
+            llm_used: boolean;
+            /**
+             * Llm Status
+             * @default disabled
+             * @enum {string}
+             */
+            llm_status: "verified" | "legacy_unverified" | "disabled" | "unavailable" | "no_verified_recs";
+            /**
+             * Local Coaching Status
+             * @default empty
+             * @enum {string}
+             */
+            local_coaching_status: "available" | "unavailable" | "empty";
+            /**
+             * Rejected Llm Count
+             * @default 0
+             */
+            rejected_llm_count: number;
+            /** Rejected Llm Reasons */
+            rejected_llm_reasons?: string[];
+            /**
+             * Legacy Unverified Count
+             * @default 0
+             */
+            legacy_unverified_count: number;
+            /**
+             * Verification Disclaimer
+             * @default
+             */
+            verification_disclaimer: string;
+            /** Verified Llm Recommendations */
+            verified_llm_recommendations?: components["schemas"]["CoachingV2Recommendation"][];
+            /** Local Observations */
+            local_observations?: components["schemas"]["CoachingV2LocalObservation"][];
+            /** Strengths */
+            strengths?: components["schemas"]["CoachingV2Strength"][];
+            /** Conflicting Signals */
+            conflicting_signals?: components["schemas"]["CoachingV2Conflict"][];
+            /** Limitations */
+            limitations?: components["schemas"]["CoachingV2Limitation"][];
+        };
+        /**
+         * CoachingV2Strength
+         * @description Concrete agent strength strictly backed by verified turn evidence.
+         */
+        CoachingV2Strength: {
+            /** Id */
+            id: string;
+            /** Description */
+            description: string;
+            /**
+             * Source
+             * @default rule
+             * @enum {string}
+             */
+            source: "llm" | "rule" | "human";
+            /**
+             * Review Status
+             * @default pending
+             * @enum {string}
+             */
+            review_status: "pending" | "accepted" | "modified" | "rejected";
+            /** Evidence Refs */
+            evidence_refs?: components["schemas"]["CoachingEvidenceRefPayload"][];
         };
         /**
          * ComplianceRiskResult

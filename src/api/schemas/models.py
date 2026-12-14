@@ -874,6 +874,103 @@ class CoachingResult(BaseModel):
     insight_count: int = 0
 
 
+class CoachingEvidenceRefPayload(BaseModel):
+    """Verified turn/quote reference backing a coaching item."""
+
+    turn_id: str
+    role: Literal["agent", "customer", "unknown"] = "unknown"
+    quote: str
+    speaker_source: str | None = None
+    start: float | None = None
+    end: float | None = None
+    timing_source: Literal["word_timestamps", "segment_fallback", "missing"] = "missing"
+    segment_indices: list[int] = Field(default_factory=list)
+
+
+class CoachingV2Recommendation(BaseModel):
+    """Verified recommendation entry in `coaching_v2`."""
+
+    id: str
+    category: str
+    priority: Literal["high", "medium", "low"]
+    observation: str
+    evidence_refs: list[CoachingEvidenceRefPayload] = Field(default_factory=list)
+    reviewed_range: list[str] = Field(default_factory=list)
+    alternative: str | None = None
+    potential_impact: str | None = None
+    exercise: str
+    follow_up_metric: str
+    source: Literal["llm", "rule", "human"] = "llm"
+    review_status: Literal["pending", "accepted", "modified", "rejected"] = "pending"
+    verified: bool = True
+    verification_note: str | None = None
+
+
+class CoachingV2LocalObservation(BaseModel):
+    """Deterministic rule-based coaching observation."""
+
+    id: str
+    rule_id: str
+    category: str = "general"
+    priority: Literal["high", "medium", "low"] = "medium"
+    observation: str
+    evidence_refs: list[CoachingEvidenceRefPayload] = Field(default_factory=list)
+    source: Literal["rule"] = "rule"
+    review_status: Literal["pending", "accepted", "modified", "rejected"] = "pending"
+
+
+class CoachingV2Strength(BaseModel):
+    """Concrete agent strength strictly backed by verified turn evidence."""
+
+    id: str
+    description: str
+    source: Literal["llm", "rule", "human"] = "rule"
+    review_status: Literal["pending", "accepted", "modified", "rejected"] = "pending"
+    evidence_refs: list[CoachingEvidenceRefPayload] = Field(default_factory=list)
+
+
+class CoachingV2Conflict(BaseModel):
+    """Conflicting local/LLM/QA signal flagged for coach review."""
+
+    code: str
+    summary: str
+    signals: list[str] = Field(default_factory=list)
+    requires_coach_review: bool = True
+
+
+class CoachingV2Limitation(BaseModel):
+    """Explicit limitation / honest degradation note for the coaching view."""
+
+    code: str
+    message: str
+    source: Literal["system", "llm", "rule"] = "system"
+
+
+class CoachingV2Result(BaseModel):
+    """Typed coaching view contract separating verified LLM, rules, strengths, conflicts, and limitations."""
+
+    method_version: str = "coaching_v2"
+    max_primary_recommendations: int = 2
+    llm_used: bool = False
+    llm_status: Literal[
+        "verified",
+        "legacy_unverified",
+        "disabled",
+        "unavailable",
+        "no_verified_recs",
+    ] = "disabled"
+    local_coaching_status: Literal["available", "unavailable", "empty"] = "empty"
+    rejected_llm_count: int = 0
+    rejected_llm_reasons: list[str] = Field(default_factory=list)
+    legacy_unverified_count: int = 0
+    verification_disclaimer: str = ""
+    verified_llm_recommendations: list[CoachingV2Recommendation] = Field(default_factory=list)
+    local_observations: list[CoachingV2LocalObservation] = Field(default_factory=list)
+    strengths: list[CoachingV2Strength] = Field(default_factory=list)
+    conflicting_signals: list[CoachingV2Conflict] = Field(default_factory=list)
+    limitations: list[CoachingV2Limitation] = Field(default_factory=list)
+
+
 class CustomerEffortSegment(BaseModel):
     speaker: str | None = None
     start: float = 0.0
@@ -1043,6 +1140,7 @@ class AnalyzerResults(BaseModel):
     trajectory: TrajectoryResult | UnavailableResult | None = None
     root_cause: RootCauseResult | UnavailableResult | None = None
     actionable_coaching: CoachingResult | UnavailableResult | None = None
+    coaching_v2: CoachingV2Result | None = None
     customer_effort: CustomerEffortResult | None = None
     active_listening: ActiveListeningResult | None = None
     empathy: EmpathyResult | UnavailableResult | None = None
@@ -1266,6 +1364,24 @@ def build_analyzer_results(results: dict[str, Any]) -> AnalyzerResults:
             return _safe_parse(UnavailableResult, raw)
         return _safe_parse(model_cls, raw)
 
+    coaching_v2 = _safe_parse(CoachingV2Result, results.get("coaching_v2"))
+    if coaching_v2 is None and any(
+        key in results
+        for key in (
+            "agent_assessment",
+            "actionable_coaching",
+            "qa",
+            "agent_performance",
+            "active_listening",
+            "resolution_probability",
+            "llm",
+            "llm_telemetry",
+        )
+    ):
+        from ...coaching_v2 import build_coaching_v2
+
+        coaching_v2 = _safe_parse(CoachingV2Result, build_coaching_v2(results))
+
     return AnalyzerResults(
         emotion=emotion,
         aspect=aspect,
@@ -1278,6 +1394,7 @@ def build_analyzer_results(results: dict[str, Any]) -> AnalyzerResults:
         actionable_coaching=_parse_or_unavailable(
             CoachingResult, results.get("actionable_coaching")
         ),
+        coaching_v2=coaching_v2,
         customer_effort=_safe_parse(CustomerEffortResult, results.get("customer_effort")),
         active_listening=_safe_parse(ActiveListeningResult, results.get("active_listening")),
         empathy=_parse_or_unavailable(EmpathyResult, results.get("empathy")),

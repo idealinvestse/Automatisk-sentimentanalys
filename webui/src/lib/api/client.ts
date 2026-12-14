@@ -209,6 +209,83 @@ export interface CoachingResult {
   insight_count: number;
 }
 
+export interface CoachingEvidenceRefPayload {
+  turn_id: string;
+  role: "agent" | "customer" | "unknown";
+  quote: string;
+  speaker_source?: string | null;
+  start?: number | null;
+  end?: number | null;
+  timing_source: "word_timestamps" | "segment_fallback" | "missing";
+  segment_indices?: number[];
+}
+
+export interface CoachingV2Recommendation {
+  id: string;
+  category: string;
+  priority: "high" | "medium" | "low";
+  observation: string;
+  evidence_refs: CoachingEvidenceRefPayload[];
+  reviewed_range: string[];
+  alternative?: string | null;
+  potential_impact?: string | null;
+  exercise: string;
+  follow_up_metric: string;
+  source: "llm" | "rule" | "human";
+  review_status: "pending" | "accepted" | "modified" | "rejected";
+  verified: boolean;
+  verification_note?: string | null;
+}
+
+export interface CoachingV2LocalObservation {
+  id: string;
+  rule_id: string;
+  category: string;
+  priority: "high" | "medium" | "low";
+  observation: string;
+  evidence_refs: CoachingEvidenceRefPayload[];
+  source: "rule";
+  review_status: "pending" | "accepted" | "modified" | "rejected";
+}
+
+export interface CoachingV2Strength {
+  id: string;
+  description: string;
+  source: "llm" | "rule" | "human";
+  review_status: "pending" | "accepted" | "modified" | "rejected";
+  evidence_refs: CoachingEvidenceRefPayload[];
+}
+
+export interface CoachingV2Conflict {
+  code: string;
+  summary: string;
+  signals: string[];
+  requires_coach_review: boolean;
+}
+
+export interface CoachingV2Limitation {
+  code: string;
+  message: string;
+  source: "system" | "llm" | "rule";
+}
+
+export interface CoachingV2Result {
+  method_version: string;
+  max_primary_recommendations: number;
+  llm_used: boolean;
+  llm_status: "verified" | "legacy_unverified" | "disabled" | "unavailable" | "no_verified_recs";
+  local_coaching_status: "available" | "unavailable" | "empty";
+  rejected_llm_count: number;
+  rejected_llm_reasons: string[];
+  legacy_unverified_count: number;
+  verification_disclaimer: string;
+  verified_llm_recommendations: CoachingV2Recommendation[];
+  local_observations: CoachingV2LocalObservation[];
+  strengths: CoachingV2Strength[];
+  conflicting_signals: CoachingV2Conflict[];
+  limitations: CoachingV2Limitation[];
+}
+
 export interface CustomerEffortSegment {
   speaker?: string | null;
   start: number;
@@ -348,6 +425,7 @@ export interface AnalyzerResults {
   trajectory?: TrajectoryResult | null;
   root_cause?: RootCauseResult | null;
   actionable_coaching?: CoachingResult | null;
+  coaching_v2?: CoachingV2Result | null;
   customer_effort?: CustomerEffortResult | null;
   active_listening?: ActiveListeningResult | null;
   empathy?: EmpathyResult | null;

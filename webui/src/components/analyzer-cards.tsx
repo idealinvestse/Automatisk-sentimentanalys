@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import {
   Heart,
   TrendingDown,
@@ -18,12 +19,15 @@ import {
   MessageSquare,
   Users,
   Shield,
+  ShieldCheck,
   GitBranch,
   History,
   Sparkles,
+  Quote,
 } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
 import type {
@@ -33,6 +37,8 @@ import type {
   TrajectoryResult,
   RootCauseResult,
   CoachingResult,
+  CoachingV2Result,
+  CoachingEvidenceRefPayload,
   CustomerEffortResult,
   ActiveListeningResult,
   EmpathyResult,
@@ -364,52 +370,460 @@ export function RootCauseCard({ rootCause }: { rootCause: RootCauseResult | null
 }
 
 // ---------------------------------------------------------------------------
-// CoachingCard — actionable coaching recommendations
+// CoachingCard — verified LLM coaching, rule observations, strengths & limits
 // ---------------------------------------------------------------------------
 
-export function CoachingCard({ coaching }: { coaching: CoachingResult | null }) {
-  if (!coaching || coaching.insight_count === 0) return null;
+const COACHING_PRIORITY_LABEL: Record<string, { label: string; variant: "destructive" | "warning" | "secondary" }> = {
+  high: { label: "Hög", variant: "destructive" },
+  medium: { label: "Medel", variant: "warning" },
+  low: { label: "Låg", variant: "secondary" },
+};
 
-  const priorityVariant: Record<string, "destructive" | "warning" | "secondary"> = {
-    high: "destructive",
-    medium: "warning",
-    low: "secondary",
+const COACHING_SOURCE_LABEL: Record<string, string> = {
+  llm: "LLM",
+  rule: "Regel",
+  human: "Mänsklig granskning",
+};
+
+const COACHING_REVIEW_LABEL: Record<string, { label: string; variant: "outline" | "success" | "secondary" | "destructive" }> = {
+  pending: { label: "Inväntar coachgranskning", variant: "outline" },
+  accepted: { label: "Godkänd av coach", variant: "success" },
+  modified: { label: "Justerad av coach", variant: "secondary" },
+  rejected: { label: "Avvisad av coach", variant: "destructive" },
+};
+
+const COACHING_LLM_STATUS_LABEL: Record<string, { label: string; variant: "success" | "warning" | "outline" | "secondary" }> = {
+  verified: { label: "Verifierade modellråd", variant: "success" },
+  legacy_unverified: { label: "Äldre overifierade förslag", variant: "warning" },
+  disabled: { label: "LLM avstängd", variant: "outline" },
+  unavailable: { label: "LLM ej tillgänglig", variant: "warning" },
+  no_verified_recs: { label: "Inga verifierade modellråd", variant: "secondary" },
+};
+
+const COACHING_ROLE_LABEL: Record<string, string> = {
+  agent: "Telefonist",
+  customer: "Kund",
+  unknown: "Okänd talare",
+};
+
+function EvidenceAnchorList({
+  refs,
+  reviewedRange,
+  callId,
+  onSelectTurn,
+}: {
+  refs: CoachingEvidenceRefPayload[];
+  reviewedRange?: string[];
+  callId?: string;
+  onSelectTurn?: (turnId: string, start?: number | null) => void;
+}) {
+  if (refs.length === 0 && (!reviewedRange || reviewedRange.length !== 2)) {
+    return null;
+  }
+
+  return (
+    <div className="flex flex-col gap-1.5">
+      {refs.map((ref, idx) => {
+        const timingLabel =
+          ref.start !== null && ref.start !== undefined && Number.isFinite(ref.start)
+            ? `${Math.round(ref.start)}s`
+            : "utan tid";
+        const anchorContent = (
+          <>
+            <span>Tur {ref.turn_id}</span>
+            <span className="text-muted-foreground">({timingLabel})</span>
+          </>
+        );
+        return (
+          <div
+            key={`${ref.turn_id}-${idx}`}
+            className="flex flex-wrap items-center justify-between gap-2 rounded bg-muted/50 px-2.5 py-1.5 text-xs"
+          >
+            <div className="flex min-w-0 items-start gap-1.5">
+              <Quote className="mt-0.5 size-3 shrink-0 text-muted-foreground" />
+              <span className="break-words">
+                <span className="font-medium">
+                  {COACHING_ROLE_LABEL[ref.role] ?? ref.role}:
+                </span>{" "}
+                “{ref.quote}”
+              </span>
+            </div>
+            {onSelectTurn ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-6 px-2 text-xs"
+                data-testid={`coaching-evidence-link-${callId ?? "current"}-${ref.turn_id}`}
+                onClick={() => onSelectTurn(ref.turn_id, ref.start)}
+              >
+                {anchorContent}
+              </Button>
+            ) : callId ? (
+              <Button
+                variant="outline"
+                size="sm"
+                asChild
+                className="h-6 px-2 text-xs"
+              >
+                <Link
+                  href={`/calls/${callId}?turn=${encodeURIComponent(ref.turn_id)}`}
+                  data-testid={`coaching-evidence-link-${callId}-${ref.turn_id}`}
+                >
+                  {anchorContent}
+                </Link>
+              </Button>
+            ) : (
+              <Badge variant="outline" className="font-mono text-[11px]">
+                {ref.turn_id}
+              </Badge>
+            )}
+          </div>
+        );
+      })}
+      {refs.length === 0 && reviewedRange && reviewedRange.length === 2 ? (
+        <div className="flex items-center justify-between gap-2 rounded bg-muted/40 px-2.5 py-1.5 text-xs">
+          <span className="text-muted-foreground">
+            Granskat turintervall (uteblivet beteende):{" "}
+            <span className="font-mono text-foreground">
+              {reviewedRange[0]}–{reviewedRange[1]}
+            </span>
+          </span>
+          {onSelectTurn ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-6 px-2 text-xs"
+              data-testid={`coaching-evidence-link-${callId ?? "current"}-${reviewedRange[0]}`}
+              onClick={() => onSelectTurn(reviewedRange[0], null)}
+            >
+              Öppna {reviewedRange[0]}
+            </Button>
+          ) : callId ? (
+            <Button variant="outline" size="sm" asChild className="h-6 px-2 text-xs">
+              <Link
+                href={`/calls/${callId}?turn=${encodeURIComponent(reviewedRange[0])}`}
+                data-testid={`coaching-evidence-link-${callId}-${reviewedRange[0]}`}
+              >
+                Öppna {reviewedRange[0]}
+              </Link>
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+export function CoachingCard({
+  coachingV2,
+  coaching,
+  callId,
+  onSelectTurn,
+  className,
+}: {
+  coachingV2?: CoachingV2Result | null;
+  coaching?: CoachingResult | null;
+  callId?: string;
+  onSelectTurn?: (turnId: string, start?: number | null) => void;
+  className?: string;
+}) {
+  const [showAllVerified, setShowAllVerified] = React.useState(false);
+
+  if (!coachingV2 && (!coaching || coaching.insight_count === 0)) return null;
+
+  if (!coachingV2 && coaching) {
+    return (
+      <Card className={className}>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <Lightbulb className="size-4" />
+            Coaching-rekommendationer
+          </CardTitle>
+          <CardDescription>
+            Prioriterade åtgärder baserat på samtalets analyser.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="flex flex-col gap-3">
+          {coaching.top_recommendation && (
+            <div className="rounded-md border border-primary/30 bg-primary/5 p-3">
+              <span className="text-xs font-medium text-primary">Topp-rekommendation</span>
+              <p className="text-sm">{coaching.top_recommendation}</p>
+            </div>
+          )}
+
+          {coaching.coaching_insights.length > 0 && (
+            <div className="flex flex-col gap-1.5">
+              {coaching.coaching_insights.map((insight, i) => {
+                const prio = COACHING_PRIORITY_LABEL[insight.priority] ?? {
+                  label: insight.priority,
+                  variant: "secondary" as const,
+                };
+                return (
+                  <div key={i} className="flex flex-col gap-1 rounded-md border p-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-mono text-muted-foreground">
+                        {insight.rule_id}
+                      </span>
+                      <Badge variant={prio.variant} className="text-xs">
+                        {prio.label}
+                      </Badge>
+                    </div>
+                    <span className="text-sm">{insight.recommendation}</span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+    );
+  }
+
+  if (!coachingV2) return null;
+
+  const verified = coachingV2.verified_llm_recommendations;
+  const maxPrimary = Math.max(1, coachingV2.max_primary_recommendations || 2);
+  const visibleVerified = showAllVerified ? verified : verified.slice(0, maxPrimary);
+  const llmStatusBadge = COACHING_LLM_STATUS_LABEL[coachingV2.llm_status] ?? {
+    label: coachingV2.llm_status,
+    variant: "outline" as const,
   };
 
   return (
-    <Card>
+    <Card className={className} data-testid="coaching-card">
       <CardHeader>
-        <CardTitle className="flex items-center gap-2">
-          <Lightbulb className="size-4" />
-          Coaching-rekommendationer
-        </CardTitle>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <CardTitle className="flex items-center gap-2">
+            <Lightbulb className="size-4" />
+            Coaching-rekommendationer
+          </CardTitle>
+          <Badge variant={llmStatusBadge.variant}>{llmStatusBadge.label}</Badge>
+        </div>
         <CardDescription>
-          Prioriterade åtgärder baserat på samtalets analyser.
+          Prioriterade träningspunkter, verifierade citatankare och regelobservationer för coachgranskning.
         </CardDescription>
       </CardHeader>
-      <CardContent className="flex flex-col gap-3">
-        {coaching.top_recommendation && (
-          <div className="rounded-md border border-primary/30 bg-primary/5 p-3">
-            <span className="text-xs font-medium text-primary">Topp-rekommendation</span>
-            <p className="text-sm">{coaching.top_recommendation}</p>
+      <CardContent className="flex flex-col gap-4">
+        {/* 1. Prioriterade träningspunkter (Verifierade modellråd) */}
+        <div className="flex flex-col gap-2" data-testid="coaching-verified-section">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              Prioriterade träningspunkter
+            </span>
+            {verified.length > 0 ? (
+              <span className="text-xs text-muted-foreground">
+                Visar {visibleVerified.length} av {verified.length}
+              </span>
+            ) : null}
           </div>
-        )}
 
-        {coaching.coaching_insights.length > 0 && (
-          <div className="flex flex-col gap-1.5">
-            {coaching.coaching_insights.map((insight, i) => (
-              <div key={i} className="flex flex-col gap-1 rounded-md border p-2">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-mono text-muted-foreground">{insight.rule_id}</span>
-                  <Badge variant={priorityVariant[insight.priority] ?? "secondary"} className="text-xs">
-                    {insight.priority}
-                  </Badge>
+          {visibleVerified.length === 0 ? (
+            <p className="rounded-md border border-dashed p-3 text-sm text-muted-foreground" data-testid="coaching-no-verified">
+              Inga verifierade modellråd för detta samtal.
+            </p>
+          ) : (
+            <div className="flex flex-col gap-3">
+              {visibleVerified.map((rec) => {
+                const prio = COACHING_PRIORITY_LABEL[rec.priority] ?? {
+                  label: rec.priority,
+                  variant: "secondary" as const,
+                };
+                const review = COACHING_REVIEW_LABEL[rec.review_status] ?? {
+                  label: rec.review_status,
+                  variant: "outline" as const,
+                };
+                return (
+                  <div
+                    key={rec.id}
+                    data-testid={`coaching-rec-${rec.id}`}
+                    className="flex flex-col gap-2.5 rounded-md border p-3"
+                  >
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Badge variant={prio.variant}>{prio.label}</Badge>
+                      <Badge variant="outline">{rec.category}</Badge>
+                      <Badge variant="secondary">
+                        {COACHING_SOURCE_LABEL[rec.source] ?? rec.source}
+                      </Badge>
+                      <Badge variant={review.variant}>{review.label}</Badge>
+                      <Badge variant="success" className="gap-1">
+                        <ShieldCheck className="size-3" />
+                        Verifierat citat
+                      </Badge>
+                    </div>
+
+                    <p className="text-sm font-medium">{rec.observation}</p>
+
+                    <EvidenceAnchorList
+                      refs={rec.evidence_refs}
+                      reviewedRange={rec.reviewed_range}
+                      callId={callId}
+                      onSelectTurn={onSelectTurn}
+                    />
+
+                    <div className="grid grid-cols-1 gap-2 rounded bg-muted/30 p-2 text-xs sm:grid-cols-2">
+                      <div>
+                        <span className="font-medium text-muted-foreground">Övning: </span>
+                        <span>{rec.exercise}</span>
+                      </div>
+                      <div>
+                        <span className="font-medium text-muted-foreground">Uppföljning: </span>
+                        <span className="font-mono">{rec.follow_up_metric}</span>
+                      </div>
+                      {rec.alternative ? (
+                        <div className="sm:col-span-2">
+                          <span className="font-medium text-muted-foreground">Alternativ formulering: </span>
+                          <span>{rec.alternative}</span>
+                        </div>
+                      ) : null}
+                      {rec.potential_impact ? (
+                        <div className="sm:col-span-2">
+                          <span className="font-medium text-muted-foreground">Effekt: </span>
+                          <span>{rec.potential_impact}</span>
+                        </div>
+                      ) : null}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {verified.length > maxPrimary ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="w-fit text-xs"
+              onClick={() => setShowAllVerified((prev) => !prev)}
+            >
+              {showAllVerified
+                ? "Visa färre träningspunkter"
+                : `Visa fler träningspunkter (+${verified.length - maxPrimary})`}
+            </Button>
+          ) : null}
+
+          {verified.length > 0 && coachingV2.verification_disclaimer ? (
+            <p className="text-xs text-muted-foreground">{coachingV2.verification_disclaimer}</p>
+          ) : null}
+        </div>
+
+        {/* 2. Konkret styrka (endast med verifierat textstöd) */}
+        {coachingV2.strengths.length > 0 ? (
+          <div className="flex flex-col gap-2 border-t pt-3" data-testid="coaching-strengths-section">
+            <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              Konkret styrka
+            </span>
+            {coachingV2.strengths.map((str) => {
+              const review = COACHING_REVIEW_LABEL[str.review_status] ?? {
+                label: str.review_status,
+                variant: "outline" as const,
+              };
+              return (
+                <div
+                  key={str.id}
+                  className="flex flex-col gap-2 rounded-md border border-success/30 bg-success/5 p-2.5"
+                >
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Badge variant="secondary">
+                      {COACHING_SOURCE_LABEL[str.source] ?? str.source}
+                    </Badge>
+                    <Badge variant={review.variant}>{review.label}</Badge>
+                  </div>
+                  <p className="text-sm">{str.description}</p>
+                  <EvidenceAnchorList
+                    refs={str.evidence_refs}
+                    callId={callId}
+                    onSelectTurn={onSelectTurn}
+                  />
                 </div>
-                <span className="text-sm">{insight.recommendation}</span>
+              );
+            })}
+          </div>
+        ) : null}
+
+        {/* 3. Motstridiga signaler */}
+        {coachingV2.conflicting_signals.length > 0 ? (
+          <div className="flex flex-col gap-2 border-t pt-3" data-testid="coaching-conflicts-section">
+            <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              Motstridiga signaler för coachgranskning
+            </span>
+            {coachingV2.conflicting_signals.map((conf) => (
+              <div
+                key={conf.code}
+                className="flex flex-col gap-1 rounded-md border border-warning/40 bg-warning/10 p-2.5 text-xs"
+              >
+                <div className="flex items-center gap-1.5 font-medium">
+                  <AlertTriangle className="size-3.5 text-warning" />
+                  <span>{conf.summary}</span>
+                </div>
+                {conf.signals.length > 0 ? (
+                  <span className="font-mono text-[11px] text-muted-foreground">
+                    Signaler: {conf.signals.join(", ")}
+                  </span>
+                ) : null}
               </div>
             ))}
           </div>
-        )}
+        ) : null}
+
+        {/* 4. Lokala observationer (Regel) */}
+        {coachingV2.local_observations.length > 0 ? (
+          <div className="flex flex-col gap-2 border-t pt-3" data-testid="coaching-local-section">
+            <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              Lokala observationer (Regelbaserade)
+            </span>
+            {coachingV2.local_observations.map((obs) => {
+              const prio = COACHING_PRIORITY_LABEL[obs.priority] ?? {
+                label: obs.priority,
+                variant: "secondary" as const,
+              };
+              const review = COACHING_REVIEW_LABEL[obs.review_status] ?? {
+                label: obs.review_status,
+                variant: "outline" as const,
+              };
+              return (
+                <div key={obs.id} className="flex flex-col gap-1.5 rounded-md border p-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Badge variant="secondary">Regel</Badge>
+                      <Badge variant={review.variant}>{review.label}</Badge>
+                      <span className="font-mono text-xs text-muted-foreground">
+                        {obs.rule_id}
+                      </span>
+                    </div>
+                    <Badge variant={prio.variant}>{prio.label}</Badge>
+                  </div>
+                  <p className="text-sm">{obs.observation}</p>
+                  <EvidenceAnchorList
+                    refs={obs.evidence_refs}
+                    callId={callId}
+                    onSelectTurn={onSelectTurn}
+                  />
+                </div>
+              );
+            })}
+          </div>
+        ) : null}
+
+        {/* 5. Begränsningar */}
+        {coachingV2.limitations.length > 0 ? (
+          <div className="flex flex-col gap-1.5 border-t pt-3" data-testid="coaching-limitations-section">
+            <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              Begränsningar
+            </span>
+            {coachingV2.limitations.map((lim, idx) => (
+              <div
+                key={`${lim.code}-${idx}`}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted/40 px-2.5 py-1.5 text-xs"
+              >
+                <span>{lim.message}</span>
+                <span className="font-mono text-[11px] text-muted-foreground">{lim.code}</span>
+              </div>
+            ))}
+          </div>
+        ) : null}
       </CardContent>
     </Card>
   );

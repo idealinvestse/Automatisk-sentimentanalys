@@ -459,26 +459,15 @@ def test_timeseries_and_assignment_cases_loader() -> None:
 def test_baseline_report_is_privacy_safe(tmp_path) -> None:
     report = build_baseline_report()
     assert report["counts"]["total"] == 22
-    assert report["counts"]["pass"] >= 14
+    assert report["counts"]["pass"] == 18
+    assert report["counts"]["gap_open"] == 0
+    assert report["counts"]["not_implemented_yet"] == 4
 
     by_id = {c["id"]: c for c in report["cases"]}
-    for cid in (
-        "K01",
-        "K02",
-        "K03",
-        "K04",
-        "K05",
-        "K06",
-        "K07",
-        "K08",
-        "K09",
-        "K11",
-        "K12",
-        "K13",
-        "K15",
-        "K16",
-    ):
+    for cid in tuple(f"K{i:02d}" for i in range(1, 19)):
         assert by_id[cid]["status"] == "pass", f"Expected {cid} to pass: {by_id[cid]}"
+    for cid in ("K19", "K20", "K21", "K22"):
+        assert by_id[cid]["status"] == "not_implemented_yet"
 
     out_path = write_baseline_report(output_path=tmp_path / "baseline.json")
     serialized = out_path.read_text(encoding="utf-8")

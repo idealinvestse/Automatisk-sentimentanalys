@@ -10,7 +10,14 @@ import type {
   ActiveListeningResult,
   AnalyzerRouting,
   AspectItem,
+  CoachingEvidenceRefPayload,
   CoachingResult,
+  CoachingV2Conflict,
+  CoachingV2Limitation,
+  CoachingV2LocalObservation,
+  CoachingV2Recommendation,
+  CoachingV2Result,
+  CoachingV2Strength,
   ComplianceRiskResult,
   CustomerEffortResult,
   DeepPathCCP,
@@ -407,6 +414,340 @@ export function extractCoaching(report: PipelineReport): CoachingResult | null {
   return raw as unknown as CoachingResult;
 }
 
+const VERIFICATION_DISCLAIMER_SV =
+  "Verifierat citat bevisar textstöd i transkriptet, inte att modellens tolkning är riktig. Kräver coachgranskning.";
+
+function normalizeEvidenceRefClient(raw: unknown): CoachingEvidenceRefPayload | null {
+  if (!raw || typeof raw !== "object") return null;
+  const rec = raw as Record<string, unknown>;
+  const turnId = typeof rec.turn_id === "string" ? rec.turn_id.trim() : "";
+  const rawQuote = typeof rec.quote === "string" ? rec.quote : typeof rec.text === "string" ? rec.text : "";
+  const quote = rawQuote.trim();
+  if (!turnId || !quote) return null;
+  const rawRole = String(rec.role ?? rec.speaker_role ?? "unknown").trim().toLowerCase();
+  const role: "agent" | "customer" | "unknown" =
+    rawRole === "agent" || rawRole === "customer" ? rawRole : "unknown";
+  const rawTiming = String(rec.timing_source ?? "").trim();
+  const timingSource: "word_timestamps" | "segment_fallback" | "missing" =
+    rawTiming === "word_timestamps" || rawTiming === "segment_fallback" || rawTiming === "missing"
+      ? rawTiming
+      : typeof rec.start === "number"
+        ? "segment_fallback"
+        : "missing";
+  return {
+    turn_id: turnId,
+    role,
+    quote,
+    speaker_source: typeof rec.speaker_source === "string" ? rec.speaker_source : null,
+    start: typeof rec.start === "number" ? rec.start : null,
+    end: typeof rec.end === "number" ? rec.end : null,
+    timing_source: timingSource,
+    segment_indices: Array.isArray(rec.segment_indices)
+      ? rec.segment_indices.filter((n): n is number => typeof n === "number")
+      : [],
+  };
+}
+
+function validateVerifiedRecClient(raw: unknown): CoachingV2Recommendation | null {
+  if (!raw || typeof raw !== "object") return null;
+  const rec = raw as Record<string, unknown>;
+  if (rec.legacy_unverified === true || rec.verified !== true) return null;
+  const category = typeof rec.category === "string" ? rec.category.trim() : "";
+  const observation = typeof rec.observation === "string" ? rec.observation.trim() : "";
+  const exercise = typeof rec.exercise === "string" ? rec.exercise.trim() : "";
+  const followUpMetric = typeof rec.follow_up_metric === "string" ? rec.follow_up_metric.trim() : "";
+  const prioRaw = String(rec.priority ?? "").trim().toLowerCase();
+  const priority: "high" | "medium" | "low" | null =
+    prioRaw === "high" || prioRaw === "medium" || prioRaw === "low" ? prioRaw : null;
+  if (!category || !observation || !exercise || !followUpMetric || !priority) return null;
+
+  const rawRefs = Array.isArray(rec.evidence_refs) ? rec.evidence_refs : [];
+  const refs: CoachingEvidenceRefPayload[] = [];
+  if (rawRefs.length > 0) {
+    for (const r of rawRefs) {
+      const norm = normalizeEvidenceRefClient(r);
+      if (!norm) return null;
+      refs.push(norm);
+    }
+  }
+  const reviewedRange = Array.isArray(rec.reviewed_range)
+    ? rec.reviewed_range.filter((t): t is string => typeof t === "string" && t.trim().length > 0)
+    : [];
+  if (refs.length === 0 && reviewedRange.length !== 2) return null;
+
+  const srcRaw = String(rec.source ?? "llm").trim().toLowerCase();
+  const source: "llm" | "rule" | "human" =
+    srcRaw === "rule" || srcRaw === "human" ? srcRaw : "llm";
+  const statusRaw = String(rec.review_status ?? "pending").trim().toLowerCase();
+  const reviewStatus: "pending" | "accepted" | "modified" | "rejected" =
+    statusRaw === "accepted" || statusRaw === "modified" || statusRaw === "rejected"
+      ? statusRaw
+      : "pending";
+
+  return {
+    id: typeof rec.id === "string" && rec.id.trim() ? rec.id.trim() : "llm-0",
+    category,
+    priority,
+    observation,
+    evidence_refs: refs,
+    reviewed_range: reviewedRange,
+    alternative: typeof rec.alternative === "string" && rec.alternative.trim() ? rec.alternative.trim() : null,
+    potential_impact:
+      typeof rec.potential_impact === "string" && rec.potential_impact.trim()
+        ? rec.potential_impact.trim()
+        : null,
+    exercise,
+    follow_up_metric: followUpMetric,
+    source,
+    review_status: reviewStatus,
+    verified: true,
+    verification_note:
+      typeof rec.verification_note === "string" ? rec.verification_note : null,
+  };
+}
+
+/**
+ * Extract typed `coaching_v2` view model with defensive verification checks
+ * and a safe client adapter for pre-PR-06 reports (never promoting legacy
+ * unverified LLM output into verified recommendations).
+ */
+export function extractCoachingV2(report: PipelineReport): CoachingV2Result | null {
+  const prebuilt =
+    (report.analyzer_results?.coaching_v2 as CoachingV2Result | undefined | null) ??
+    ((report.results?.coaching_v2 as CoachingV2Result | undefined | null) ?? null);
+
+  if (prebuilt && typeof prebuilt === "object") {
+    const rawVerified = Array.isArray(prebuilt.verified_llm_recommendations)
+      ? prebuilt.verified_llm_recommendations
+      : [];
+    const safeVerified: CoachingV2Recommendation[] = [];
+    let droppedVerified = 0;
+    for (let i = 0; i < rawVerified.length; i += 1) {
+      const checked = validateVerifiedRecClient(rawVerified[i]);
+      if (checked) {
+        safeVerified.push({
+          ...checked,
+          id: checked.id === "llm-0" ? `llm-${safeVerified.length + 1}` : checked.id,
+        });
+      } else {
+        droppedVerified += 1;
+      }
+    }
+    const limitations: CoachingV2Limitation[] = Array.isArray(prebuilt.limitations)
+      ? [...prebuilt.limitations]
+      : [];
+    if (
+      droppedVerified > 0 &&
+      !limitations.some((l) => l.code === "rejected_llm_recommendations")
+    ) {
+      limitations.push({
+        code: "rejected_llm_recommendations",
+        message: `${droppedVerified} modellförslag avvisades av evidenskontrollen.`,
+        source: "llm",
+      });
+    }
+    const rejectedCount = Number(prebuilt.rejected_llm_count ?? 0) + droppedVerified;
+    const llmStatus =
+      safeVerified.length > 0
+        ? "verified"
+        : droppedVerified > 0 && prebuilt.llm_status === "verified"
+          ? "no_verified_recs"
+          : (prebuilt.llm_status ?? "disabled");
+
+    return {
+      method_version: prebuilt.method_version ?? "coaching_v2",
+      max_primary_recommendations: prebuilt.max_primary_recommendations ?? 2,
+      llm_used: Boolean(prebuilt.llm_used),
+      llm_status: llmStatus,
+      local_coaching_status: prebuilt.local_coaching_status ?? "empty",
+      rejected_llm_count: rejectedCount,
+      rejected_llm_reasons: Array.isArray(prebuilt.rejected_llm_reasons)
+        ? prebuilt.rejected_llm_reasons
+        : [],
+      legacy_unverified_count: Number(prebuilt.legacy_unverified_count ?? 0),
+      verification_disclaimer: prebuilt.verification_disclaimer || VERIFICATION_DISCLAIMER_SV,
+      verified_llm_recommendations: safeVerified,
+      local_observations: Array.isArray(prebuilt.local_observations)
+        ? prebuilt.local_observations
+        : [],
+      strengths: Array.isArray(prebuilt.strengths) ? prebuilt.strengths : [],
+      conflicting_signals: Array.isArray(prebuilt.conflicting_signals)
+        ? prebuilt.conflicting_signals
+        : [],
+      limitations,
+    };
+  }
+
+  const results = report.results as Record<string, unknown> | undefined;
+  const hasAnySignal = Boolean(
+    report.analyzer_results?.actionable_coaching ||
+      results?.actionable_coaching ||
+      results?.agent_assessment ||
+      results?.qa ||
+      results?.agent_performance ||
+      report.llm?.agent_assessment,
+  );
+  if (!hasAnySignal) return null;
+
+  const llmMeta =
+    report.llm && typeof report.llm.meta === "object" && report.llm.meta !== null
+      ? (report.llm.meta as Record<string, unknown>)
+      : {};
+  const llmAssess =
+    report.llm && typeof report.llm.agent_assessment === "object" && report.llm.agent_assessment !== null
+      ? (report.llm.agent_assessment as Record<string, unknown>)
+      : null;
+  const rawAssess =
+    results?.agent_assessment && typeof results.agent_assessment === "object"
+      ? (results.agent_assessment as Record<string, unknown>)
+      : null;
+  const assess =
+    llmAssess && (!rawAssess || rawAssess.source === "local_rules_fas4.1")
+      ? llmAssess
+      : (rawAssess ?? {});
+
+  const verifiedRecs: CoachingV2Recommendation[] = [];
+  let legacyUnverifiedCount = 0;
+  let rejectedCount = Array.isArray(assess.rejected_recommendations)
+    ? assess.rejected_recommendations.length
+    : 0;
+  const rejectedReasons: string[] = Array.isArray(assess.rejected_recommendations)
+    ? assess.rejected_recommendations
+        .map((r) => (r && typeof r === "object" ? String((r as Record<string, unknown>).reason ?? "") : ""))
+        .filter((s) => s.length > 0)
+    : [];
+
+  const rawRecs = Array.isArray(assess.specific_coaching_recommendations)
+    ? assess.specific_coaching_recommendations
+    : [];
+  for (const item of rawRecs) {
+    if (
+      item &&
+      typeof item === "object" &&
+      (item as Record<string, unknown>).verified === true &&
+      (item as Record<string, unknown>).legacy_unverified !== true
+    ) {
+      const valid = validateVerifiedRecClient(item);
+      if (valid) {
+        verifiedRecs.push({ ...valid, id: `llm-${verifiedRecs.length + 1}` });
+      } else {
+        rejectedCount += 1;
+        rejectedReasons.push("invalid_verified_coaching_schema");
+      }
+    } else {
+      legacyUnverifiedCount += 1;
+    }
+  }
+
+  const localObservations: CoachingV2LocalObservation[] = [];
+  const limitations: CoachingV2Limitation[] = [];
+  const rawAc = report.analyzer_results?.actionable_coaching ?? results?.actionable_coaching;
+  let localStatus: "available" | "unavailable" | "empty" = "empty";
+  if (isUnavailableResult(rawAc)) {
+    localStatus = "unavailable";
+    limitations.push({
+      code: "local_coaching_unavailable",
+      message:
+        "Lokal coaching-analys är otillgänglig eller hoppades över (ärlig degradering). Verifierade modellråd visas separat.",
+      source: "rule",
+    });
+  } else {
+    const legacyAc = extractCoaching(report);
+    if (legacyAc && legacyAc.coaching_insights.length > 0) {
+      localStatus = "available";
+      legacyAc.coaching_insights.forEach((ins, idx) => {
+        localObservations.push({
+          id: `rule-ac-${idx + 1}`,
+          rule_id: ins.rule_id,
+          category: "general",
+          priority: ins.priority,
+          observation: ins.recommendation,
+          evidence_refs: [],
+          source: "rule",
+          review_status: "pending",
+        });
+      });
+    }
+  }
+
+  const qa = results?.qa as Record<string, unknown> | undefined;
+  if (
+    qa &&
+    qa.resolution_status === "pending" &&
+    qa.resolution_owner === true &&
+    qa.resolution_timeframe === false
+  ) {
+    localObservations.push({
+      id: "rule-qa-pending-timeframe",
+      rule_id: "pending_missing_timeframe",
+      category: "ownership",
+      priority: "high",
+      observation: "Öppet ärende har ansvarig men saknar konkret tidsram i avslutet.",
+      evidence_refs: [],
+      source: "rule",
+      review_status: "pending",
+    });
+  }
+
+  const llmUsed = Boolean(report.llm?.llm_used || llmMeta.llm_used || verifiedRecs.length > 0);
+  const fallbackReason = typeof llmMeta.llm_fallback_reason === "string" ? llmMeta.llm_fallback_reason : "";
+
+  if (rejectedCount > 0) {
+    limitations.push({
+      code: "rejected_llm_recommendations",
+      message: `${rejectedCount} modellförslag avvisades av evidenskontrollen.`,
+      source: "llm",
+    });
+  }
+  if (legacyUnverifiedCount > 0) {
+    limitations.push({
+      code: "legacy_unverified_recommendations",
+      message: `${legacyUnverifiedCount} äldre modellförslag saknar PR 04-verifiering och visas därför inte som verifierade råd.`,
+      source: "system",
+    });
+  }
+  if (!llmUsed && verifiedRecs.length === 0 && legacyUnverifiedCount === 0) {
+    limitations.push({
+      code: "llm_disabled_or_not_used",
+      message:
+        fallbackReason === "llm_disabled" || fallbackReason === "llm_blocked"
+          ? "LLM-analys är avstängd eller blockerad; endast lokala observationer visas."
+          : "LLM-analys kördes inte för detta samtal.",
+      source: "system",
+    });
+  }
+
+  const strengths: CoachingV2Strength[] = [];
+  const conflictingSignals: CoachingV2Conflict[] = [];
+  const llmStatus: CoachingV2Result["llm_status"] =
+    verifiedRecs.length > 0
+      ? "verified"
+      : legacyUnverifiedCount > 0
+        ? "legacy_unverified"
+        : !llmUsed
+          ? fallbackReason === "llm_error" || fallbackReason === "ccp_failed"
+            ? "unavailable"
+            : "disabled"
+          : "no_verified_recs";
+
+  return {
+    method_version: "coaching_v2",
+    max_primary_recommendations: 2,
+    llm_used: llmUsed,
+    llm_status: llmStatus,
+    local_coaching_status: localStatus,
+    rejected_llm_count: rejectedCount,
+    rejected_llm_reasons: [...new Set(rejectedReasons)],
+    legacy_unverified_count: legacyUnverifiedCount,
+    verification_disclaimer: VERIFICATION_DISCLAIMER_SV,
+    verified_llm_recommendations: verifiedRecs,
+    local_observations: localObservations,
+    strengths,
+    conflicting_signals: conflictingSignals,
+    limitations,
+  };
+}
+
 /** Extract customer effort score. Returns null if analyzer didn't run. */
 export function extractCustomerEffort(report: PipelineReport): CustomerEffortResult | null {
   const typed = report.analyzer_results?.customer_effort;
@@ -584,7 +925,7 @@ export function extractTrustSurface(report: PipelineReport): {
 
 export interface RealCallDetail {
   callId: string;
-  transcript: { speaker: string; text: string; start: number }[];
+  transcript: { turnId: string; speaker: string; text: string; start: number | null; end?: number | null }[];
   qa: CallQa | null;
   alerts: AlertItem[];
   llmJudge: LlmJudgeResult | null;
@@ -603,6 +944,7 @@ export interface RealCallDetail {
   trajectory: TrajectoryResult | null;
   rootCause: RootCauseResult | null;
   coaching: CoachingResult | null;
+  coachingV2: CoachingV2Result | null;
   customerEffort: CustomerEffortResult | null;
   activeListening: ActiveListeningResult | null;
   empathy: EmpathyResult | null;
@@ -642,13 +984,43 @@ export function buildCallDetail({ transcript, report }: RealCall): RealCallDetai
     }
   }
 
+  const rawSegments: DemoTranscript["segments"] =
+    transcript.segments.length > 0
+      ? transcript.segments
+      : ((Array.isArray(report.segments) ? report.segments : []) as unknown as DemoTranscript["segments"]);
+  const reportSegments = Array.isArray(report.segments) ? report.segments : [];
+
   return {
     callId: transcript.id,
-    transcript: transcript.segments.map((s) => ({
-      speaker: s.speaker,
-      text: s.text,
-      start: s.start,
-    })),
+    transcript: rawSegments.map((s, idx) => {
+      const reportSeg = reportSegments[idx] as Record<string, unknown> | undefined;
+      const reportProps =
+        reportSeg && typeof reportSeg.properties === "object" && reportSeg.properties !== null
+          ? (reportSeg.properties as Record<string, unknown>)
+          : undefined;
+      const segProps = s.properties;
+      const turnId =
+        (typeof segProps?.turn_id === "string" && segProps.turn_id.trim()
+          ? segProps.turn_id.trim()
+          : null) ??
+        (typeof reportProps?.turn_id === "string" && reportProps.turn_id.trim()
+          ? reportProps.turn_id.trim()
+          : null) ??
+        `t${idx + 1}`;
+      const timingKnown =
+        segProps?.timing_known !== undefined
+          ? segProps.timing_known !== false
+          : reportProps?.timing_known !== false;
+      const start = timingKnown && typeof s.start === "number" ? s.start : null;
+      const end = timingKnown && typeof s.end === "number" ? s.end : null;
+      return {
+        turnId,
+        speaker: String(s.speaker ?? "Okänd"),
+        text: String(s.text ?? ""),
+        start,
+        end,
+      };
+    }),
     qa,
     alerts,
     llmJudge,
@@ -661,6 +1033,7 @@ export function buildCallDetail({ transcript, report }: RealCall): RealCallDetai
     trajectory: extractTrajectory(report),
     rootCause: extractRootCause(report),
     coaching: extractCoaching(report),
+    coachingV2: extractCoachingV2(report),
     customerEffort: extractCustomerEffort(report),
     activeListening: extractActiveListening(report),
     empathy: extractEmpathy(report),

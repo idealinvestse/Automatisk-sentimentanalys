@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { notFound, useParams } from "next/navigation";
+import { notFound, useParams, useSearchParams } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowLeft, CheckCircle2, XCircle, Quote, FileSearch } from "lucide-react";
 import * as React from "react";
@@ -45,8 +45,10 @@ import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
 import { notifyApiError, notifySuccess } from "@/lib/notify";
 
-export default function CallDetailPage() {
+function CallDetailContent() {
   const params = useParams<{ id: string }>();
+  const searchParams = useSearchParams();
+  const urlTurn = searchParams.get("turn");
   const { reports, isLoading, isError } = useDemoReports();
   const applyServerCallUpdate = useCallsStore((state) => state.applyServerCallUpdate);
   const persistedCall = useQuery({
@@ -59,7 +61,10 @@ export default function CallDetailPage() {
     enabled: !params.id.startsWith("CALL-"),
   });
 
-  const remoteCall = persistedCall.data ? hydrateServerCall(persistedCall.data) : null;
+  const remoteCall =
+    persistedCall.data && persistedCall.data.id === params.id
+      ? hydrateServerCall(persistedCall.data)
+      : null;
   const realCall = remoteCall ?? reports.find((r) => r.transcript.id === params.id);
 
   const [draftAgentId, setDraftAgentId] = React.useState<string | null>(null);
@@ -67,6 +72,11 @@ export default function CallDetailPage() {
   const [assignOccurredAt, setAssignOccurredAt] = React.useState("");
   const [draftCallType, setDraftCallType] = React.useState<string | null>(null);
   const [savingAssignment, setSavingAssignment] = React.useState(false);
+  const [clickedTurn, setClickedTurn] = React.useState<{ callId: string; turnId: string } | null>(null);
+  const transcriptCardRef = React.useRef<HTMLDivElement>(null);
+
+  const activeTurnId =
+    clickedTurn && clickedTurn.callId === params.id ? clickedTurn.turnId : urlTurn;
 
   const serverAgentId = realCall?.transcript.meta.agent_id ?? "";
   const serverVerified =
@@ -210,7 +220,7 @@ export default function CallDetailPage() {
 
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
             <div className="flex flex-col gap-4 lg:col-span-2">
-              <Card>
+              <Card ref={transcriptCardRef}>
                 <CardHeader>
                   <CardTitle>Transkript</CardTitle>
                   {detail.transcript.length > 50 && (
@@ -220,7 +230,12 @@ export default function CallDetailPage() {
                   )}
                 </CardHeader>
                 <CardContent>
-                  <TranscriptView turns={detail.transcript} />
+                  <TranscriptView
+                    key={detail.callId}
+                    turns={detail.transcript}
+                    callId={detail.callId}
+                    activeTurnId={activeTurnId}
+                  />
                 </CardContent>
               </Card>
 
@@ -255,7 +270,20 @@ export default function CallDetailPage() {
                   />
                   <TrajectoryCard trajectory={detail.trajectory} />
                   <RootCauseCard rootCause={detail.rootCause} />
-                  <CoachingCard coaching={detail.coaching} />
+                  <CoachingCard
+                    key={detail.callId}
+                    coachingV2={detail.coachingV2}
+                    coaching={detail.coaching}
+                    callId={detail.callId}
+                    className="md:col-span-2"
+                    onSelectTurn={(turnId) => {
+                      setClickedTurn({ callId: params.id, turnId });
+                      transcriptCardRef.current?.scrollIntoView({
+                        behavior: "smooth",
+                        block: "nearest",
+                      });
+                    }}
+                  />
                   <CustomerEffortCard effort={detail.customerEffort} />
                   <ActiveListeningCard listening={detail.activeListening} />
                   <EmpathyCard empathy={detail.empathy} />
@@ -429,5 +457,15 @@ export default function CallDetailPage() {
         </>
       )}
     </div>
+  );
+}
+
+export default function CallDetailPage() {
+  return (
+    <React.Suspense
+      fallback={<p className="text-sm text-muted-foreground">Laddar samtalsdata…</p>}
+    >
+      <CallDetailContent />
+    </React.Suspense>
   );
 }

@@ -796,4 +796,12 @@ def _run_fas4_enrichment_body(
             status.info("pipeline", "alerting", f"{len(alerts)} alerts utlösta")
             logger.info("Fas 4.4.2 alerts triggered: %d (highest severity in first)", len(alerts))
 
+    from .coaching_v2 import build_coaching_v2
+
+    results["coaching_v2"] = build_coaching_v2(
+        results,
+        segments=segments,
+        llm_result=llm_result,
+    )
+
     return llm_result

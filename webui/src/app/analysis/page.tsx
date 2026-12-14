@@ -137,7 +137,13 @@ export default function AnalysisPage() {
             />
             <TrajectoryCard trajectory={detail.trajectory} />
             <RootCauseCard rootCause={detail.rootCause} />
-            <CoachingCard coaching={detail.coaching} />
+            <CoachingCard
+              key={detail.callId}
+              coachingV2={detail.coachingV2}
+              coaching={detail.coaching}
+              callId={detail.callId}
+              className="md:col-span-2"
+            />
             <CustomerEffortCard effort={detail.customerEffort} />
             <ActiveListeningCard listening={detail.activeListening} />
             <EmpathyCard empathy={detail.empathy} />

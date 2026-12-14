@@ -12,6 +12,11 @@ export interface DemoSegment {
   end: number;
   text: string;
   speaker: string;
+  properties?: {
+    turn_id?: string;
+    timing_known?: boolean;
+    [key: string]: unknown;
+  };
 }
 
 export interface DemoTranscriptMeta {

@@ -3557,6 +3557,16 @@
             ],
             "title": "Actionable Coaching"
           },
+          "coaching_v2": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CoachingV2Result"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "customer_effort": {
             "anyOf": [
               {
@@ -4812,6 +4822,85 @@
         "title": "CallUpsertRequest",
         "description": "Store or update an analyzed call."
       },
+      "CoachingEvidenceRefPayload": {
+        "properties": {
+          "turn_id": {
+            "type": "string",
+            "title": "Turn Id"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "agent",
+              "customer",
+              "unknown"
+            ],
+            "title": "Role",
+            "default": "unknown"
+          },
+          "quote": {
+            "type": "string",
+            "title": "Quote"
+          },
+          "speaker_source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Speaker Source"
+          },
+          "start": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start"
+          },
+          "end": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End"
+          },
+          "timing_source": {
+            "type": "string",
+            "enum": [
+              "word_timestamps",
+              "segment_fallback",
+              "missing"
+            ],
+            "title": "Timing Source",
+            "default": "missing"
+          },
+          "segment_indices": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Segment Indices"
+          }
+        },
+        "type": "object",
+        "required": [
+          "turn_id",
+          "quote"
+        ],
+        "title": "CoachingEvidenceRefPayload",
+        "description": "Verified turn/quote reference backing a coaching item."
+      },
       "CoachingInsightItem": {
         "properties": {
           "rule_id": {
@@ -4868,6 +4957,394 @@
         "type": "object",
         "title": "CoachingResult",
         "description": "Output from the `actionable_coaching` analyzer."
+      },
+      "CoachingV2Conflict": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "title": "Code"
+          },
+          "summary": {
+            "type": "string",
+            "title": "Summary"
+          },
+          "signals": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Signals"
+          },
+          "requires_coach_review": {
+            "type": "boolean",
+            "title": "Requires Coach Review",
+            "default": true
+          }
+        },
+        "type": "object",
+        "required": [
+          "code",
+          "summary"
+        ],
+        "title": "CoachingV2Conflict",
+        "description": "Conflicting local/LLM/QA signal flagged for coach review."
+      },
+      "CoachingV2Limitation": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "title": "Code"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "system",
+              "llm",
+              "rule"
+            ],
+            "title": "Source",
+            "default": "system"
+          }
+        },
+        "type": "object",
+        "required": [
+          "code",
+          "message"
+        ],
+        "title": "CoachingV2Limitation",
+        "description": "Explicit limitation / honest degradation note for the coaching view."
+      },
+      "CoachingV2LocalObservation": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "rule_id": {
+            "type": "string",
+            "title": "Rule Id"
+          },
+          "category": {
+            "type": "string",
+            "title": "Category",
+            "default": "general"
+          },
+          "priority": {
+            "type": "string",
+            "enum": [
+              "high",
+              "medium",
+              "low"
+            ],
+            "title": "Priority",
+            "default": "medium"
+          },
+          "observation": {
+            "type": "string",
+            "title": "Observation"
+          },
+          "evidence_refs": {
+            "items": {
+              "$ref": "#/components/schemas/CoachingEvidenceRefPayload"
+            },
+            "type": "array",
+            "title": "Evidence Refs"
+          },
+          "source": {
+            "type": "string",
+            "const": "rule",
+            "title": "Source",
+            "default": "rule"
+          },
+          "review_status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "accepted",
+              "modified",
+              "rejected"
+            ],
+            "title": "Review Status",
+            "default": "pending"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "rule_id",
+          "observation"
+        ],
+        "title": "CoachingV2LocalObservation",
+        "description": "Deterministic rule-based coaching observation."
+      },
+      "CoachingV2Recommendation": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "category": {
+            "type": "string",
+            "title": "Category"
+          },
+          "priority": {
+            "type": "string",
+            "enum": [
+              "high",
+              "medium",
+              "low"
+            ],
+            "title": "Priority"
+          },
+          "observation": {
+            "type": "string",
+            "title": "Observation"
+          },
+          "evidence_refs": {
+            "items": {
+              "$ref": "#/components/schemas/CoachingEvidenceRefPayload"
+            },
+            "type": "array",
+            "title": "Evidence Refs"
+          },
+          "reviewed_range": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Reviewed Range"
+          },
+          "alternative": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Alternative"
+          },
+          "potential_impact": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Potential Impact"
+          },
+          "exercise": {
+            "type": "string",
+            "title": "Exercise"
+          },
+          "follow_up_metric": {
+            "type": "string",
+            "title": "Follow Up Metric"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "llm",
+              "rule",
+              "human"
+            ],
+            "title": "Source",
+            "default": "llm"
+          },
+          "review_status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "accepted",
+              "modified",
+              "rejected"
+            ],
+            "title": "Review Status",
+            "default": "pending"
+          },
+          "verified": {
+            "type": "boolean",
+            "title": "Verified",
+            "default": true
+          },
+          "verification_note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verification Note"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "category",
+          "priority",
+          "observation",
+          "exercise",
+          "follow_up_metric"
+        ],
+        "title": "CoachingV2Recommendation",
+        "description": "Verified recommendation entry in `coaching_v2`."
+      },
+      "CoachingV2Result": {
+        "properties": {
+          "method_version": {
+            "type": "string",
+            "title": "Method Version",
+            "default": "coaching_v2"
+          },
+          "max_primary_recommendations": {
+            "type": "integer",
+            "title": "Max Primary Recommendations",
+            "default": 2
+          },
+          "llm_used": {
+            "type": "boolean",
+            "title": "Llm Used",
+            "default": false
+          },
+          "llm_status": {
+            "type": "string",
+            "enum": [
+              "verified",
+              "legacy_unverified",
+              "disabled",
+              "unavailable",
+              "no_verified_recs"
+            ],
+            "title": "Llm Status",
+            "default": "disabled"
+          },
+          "local_coaching_status": {
+            "type": "string",
+            "enum": [
+              "available",
+              "unavailable",
+              "empty"
+            ],
+            "title": "Local Coaching Status",
+            "default": "empty"
+          },
+          "rejected_llm_count": {
+            "type": "integer",
+            "title": "Rejected Llm Count",
+            "default": 0
+          },
+          "rejected_llm_reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Rejected Llm Reasons"
+          },
+          "legacy_unverified_count": {
+            "type": "integer",
+            "title": "Legacy Unverified Count",
+            "default": 0
+          },
+          "verification_disclaimer": {
+            "type": "string",
+            "title": "Verification Disclaimer",
+            "default": ""
+          },
+          "verified_llm_recommendations": {
+            "items": {
+              "$ref": "#/components/schemas/CoachingV2Recommendation"
+            },
+            "type": "array",
+            "title": "Verified Llm Recommendations"
+          },
+          "local_observations": {
+            "items": {
+              "$ref": "#/components/schemas/CoachingV2LocalObservation"
+            },
+            "type": "array",
+            "title": "Local Observations"
+          },
+          "strengths": {
+            "items": {
+              "$ref": "#/components/schemas/CoachingV2Strength"
+            },
+            "type": "array",
+            "title": "Strengths"
+          },
+          "conflicting_signals": {
+            "items": {
+              "$ref": "#/components/schemas/CoachingV2Conflict"
+            },
+            "type": "array",
+            "title": "Conflicting Signals"
+          },
+          "limitations": {
+            "items": {
+              "$ref": "#/components/schemas/CoachingV2Limitation"
+            },
+            "type": "array",
+            "title": "Limitations"
+          }
+        },
+        "type": "object",
+        "title": "CoachingV2Result",
+        "description": "Typed coaching view contract separating verified LLM, rules, strengths, conflicts, and limitations."
+      },
+      "CoachingV2Strength": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "llm",
+              "rule",
+              "human"
+            ],
+            "title": "Source",
+            "default": "rule"
+          },
+          "review_status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "accepted",
+              "modified",
+              "rejected"
+            ],
+            "title": "Review Status",
+            "default": "pending"
+          },
+          "evidence_refs": {
+            "items": {
+              "$ref": "#/components/schemas/CoachingEvidenceRefPayload"
+            },
+            "type": "array",
+            "title": "Evidence Refs"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "description"
+        ],
+        "title": "CoachingV2Strength",
+        "description": "Concrete agent strength strictly backed by verified turn evidence."
       },
       "ComplianceRiskResult": {
         "properties": {

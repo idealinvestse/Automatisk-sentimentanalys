@@ -22,9 +22,12 @@ from src.agent_performance import (  # noqa: E402
     compute_call_agent_performance,
 )
 from src.analysis.active_listening import ActiveListeningBehaviorAnalyzer  # noqa: E402
+from src.analysis.deep_path import unavailable_payload  # noqa: E402
 from src.analysis.resolution_probability import ResolutionProbabilityPredictor  # noqa: E402
 from src.api.call_store import CallStore  # noqa: E402
+from src.api.schemas.models import build_analyzer_results  # noqa: E402
 from src.caching import AggregateCache, precompute_agent_aggregates  # noqa: E402
+from src.coaching_v2 import build_coaching_v2  # noqa: E402
 from src.compliance_qa import QAScorer, score_call_with_default_scorecard  # noqa: E402
 from src.core.models import AnalysisContext, Segment  # noqa: E402
 from src.llm.response_validation import (  # noqa: E402
@@ -421,7 +424,37 @@ def _evaluate_dialogue_or_llm_case(case: dict[str, Any], *, group: str) -> dict[
             },
             analyzer=_StubAnalyzer(),
         ).score_conversation(segments, role_map=role_map)
-        if ok_ev or acc_recs or qa_invalid.passed is True:
+        acc_k11, rej_k11 = validate_coaching_recommendations(
+            raw_recs, segments=segments, role_map=role_map
+        )
+        raw_results_k11 = {
+            "qa": qa,
+            "agent_performance": perf.model_dump(),
+            "actionable_coaching": unavailable_payload("actionable_coaching"),
+            "agent_assessment": {
+                "specific_coaching_recommendations": acc_k11,
+                "rejected_recommendations": rej_k11,
+                "source": "llm",
+            },
+            "llm": {"llm_used": True, "meta": {"llm_used": True}},
+            "llm_telemetry": {
+                "llm_calls": 1,
+                "rejected_recommendations_count": len(rej_k11),
+                "rejection_reasons": [str(r.get("reason") or "") for r in rej_k11],
+            },
+        }
+        raw_results_k11["coaching_v2"] = build_coaching_v2(raw_results_k11, segments=segments)
+        typed_k11 = build_analyzer_results(raw_results_k11).coaching_v2
+        lim_codes_11 = {lim.code for lim in typed_k11.limitations} if typed_k11 else set()
+        if (
+            ok_ev
+            or acc_recs
+            or qa_invalid.passed is True
+            or typed_k11 is None
+            or len(typed_k11.verified_llm_recommendations) != expect["accepted_recommendations"]
+            or typed_k11.rejected_llm_count != len(raw_recs)
+            or "rejected_llm_recommendations" not in lim_codes_11
+        ):
             gaps.append("invalid_llm_evidence_accepted")
     elif case_id == "K14":
         if qa.get("resolution_status") != expect["resolution"]:
@@ -432,7 +465,7 @@ def _evaluate_dialogue_or_llm_case(case: dict[str, Any], *, group: str) -> dict[
             gaps.append("pending_timeframe_mismatch")
         if (criteria_status.get("closing") == "passed") is not expect["closing_passed"]:
             gaps.append("closing_passed_mismatch")
-        acc14, _ = validate_coaching_recommendations(
+        acc14, rej14 = validate_coaching_recommendations(
             [
                 {
                     "category": "ownership",
@@ -451,14 +484,35 @@ def _evaluate_dialogue_or_llm_case(case: dict[str, Any], *, group: str) -> dict[
             segments=segments,
             role_map=role_map,
         )
+        raw_results_k14 = {
+            "qa": qa,
+            "agent_performance": perf.model_dump(),
+            "actionable_coaching": unavailable_payload("actionable_coaching"),
+            "agent_assessment": {
+                "specific_coaching_recommendations": acc14,
+                "rejected_recommendations": rej14,
+                "source": "llm",
+            },
+            "llm": {"llm_used": True, "meta": {"llm_used": True}},
+            "llm_telemetry": {
+                "llm_calls": 1,
+                "rejected_recommendations_count": len(rej14),
+            },
+        }
+        raw_results_k14["coaching_v2"] = build_coaching_v2(raw_results_k14, segments=segments)
+        typed_k14 = build_analyzer_results(raw_results_k14).coaching_v2
+        rule_ids_14 = {obs.rule_id for obs in typed_k14.local_observations} if typed_k14 else set()
         if (
-            len(acc14) != 1
-            or acc14[0]["category"] != expect["coaching_category"]
-            or acc14[0]["evidence_refs"][0]["turn_id"] != expect["evidence_turn"]
-            or acc14[0]["review_status"] != "pending"
+            typed_k14 is None
+            or len(typed_k14.verified_llm_recommendations) != 1
+            or typed_k14.verified_llm_recommendations[0].category != expect["coaching_category"]
+            or typed_k14.verified_llm_recommendations[0].evidence_refs[0].turn_id
+            != expect["evidence_turn"]
+            or typed_k14.verified_llm_recommendations[0].review_status != "pending"
+            or typed_k14.verified_llm_recommendations[0].source != "llm"
+            or "pending_missing_timeframe" not in rule_ids_14
         ):
             gaps.append("k14_verified_coaching_v2_failed")
-        gaps.append("webui_coaching_v2_not_implemented_yet")
     elif case_id == "K17":
         val_ev = case["input"].get("valid_evidence") or []
         inval_ev = case["input"].get("invalid_evidence") or []
@@ -488,13 +542,37 @@ def _evaluate_dialogue_or_llm_case(case: dict[str, Any], *, group: str) -> dict[
             segments=segments,
             role_map=role_map,
         )
+        raw_results_k17 = {
+            "qa": qa,
+            "agent_performance": perf.model_dump(),
+            "actionable_coaching": unavailable_payload("actionable_coaching"),
+            "agent_assessment": {
+                "specific_coaching_recommendations": acc17,
+                "rejected_recommendations": rej17,
+                "source": "llm",
+            },
+            "llm": {"llm_used": True, "meta": {"llm_used": True}},
+            "llm_telemetry": {
+                "llm_calls": 1,
+                "rejected_recommendations_count": len(rej17),
+                "rejection_reasons": [str(r.get("reason") or "") for r in rej17],
+            },
+        }
+        raw_results_k17["coaching_v2"] = build_coaching_v2(raw_results_k17, segments=segments)
+        typed_k17 = build_analyzer_results(raw_results_k17).coaching_v2
+        lim_codes_17 = {lim.code for lim in typed_k17.limitations} if typed_k17 else set()
         if (
-            len(acc17) != expect["visible_verified_recommendations"]
-            or acc17[0]["evidence_refs"][0]["turn_id"] != expect["anchor"]
-            or len(rej17) != 1
+            typed_k17 is None
+            or typed_k17.local_coaching_status != "unavailable"
+            or len(typed_k17.verified_llm_recommendations)
+            != expect["visible_verified_recommendations"]
+            or typed_k17.verified_llm_recommendations[0].evidence_refs[0].turn_id
+            != expect["anchor"]
+            or typed_k17.rejected_llm_count != len(rej17)
+            or "local_coaching_unavailable" not in lim_codes_17
+            or "rejected_llm_recommendations" not in lim_codes_17
         ):
             gaps.append("k17_partial_validation_failed")
-        gaps.append("webui_coaching_v2_not_implemented_yet")
     elif case_id == "K12":
         if qa.get("resolution_status") != expect["resolution"]:
             gaps.append("resolution_status_mismatch")

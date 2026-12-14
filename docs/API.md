@@ -395,6 +395,8 @@ curl -X POST http://localhost:8000/qa/score \
 
 Note: `analyzer_results.resolution_probability` sets `resolution_probability: null` and `calibrated: false`, `is_verified_fcr: false` while exposing conversation-based `resolution_status`, `closure_status`, and versioned `experimental_probability` (`experimental_heuristic_v1`) until calibrated against verified outcomes.
 
+Note: `analyzer_results.coaching_v2` (`CoachingV2Result`) separates server-verified LLM recommendations (`verified_llm_recommendations` with verified turn/quote anchors or `reviewed_range` + `review_status`/`source`), factual rule observations (`local_observations`), verified-evidence strengths (`strengths`), conflicting signals (`conflicting_signals`), and explicit limitations (`limitations`) — ensuring unavailable `actionable_coaching` never hides verified LLM recommendations and legacy unverified reports are never promoted as verified.
+
 ---
 
 ### Alerts

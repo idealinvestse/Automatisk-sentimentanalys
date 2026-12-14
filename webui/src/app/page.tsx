@@ -12,7 +12,7 @@ import { CallsTable } from "@/components/calls-table";
 import { isApiConnected, useHealth } from "@/hooks/use-health";
 import { useDemoReports } from "@/hooks/use-demo-reports";
 import { summarizeKpis } from "@/lib/mock-data";
-import { extractCustomerEffort, extractCoaching, extractUpsell, extractResolutionProbability } from "@/lib/real-data";
+import { extractCustomerEffort, extractCoaching, extractCoachingV2, extractUpsell, extractResolutionProbability } from "@/lib/real-data";
 
 export default function OverviewPage() {
   const router = useRouter();
@@ -27,8 +27,13 @@ export default function OverviewPage() {
     .filter((v): v is number => typeof v === "number");
   const avgCes = cesScores.length > 0 ? cesScores.reduce((s, v) => s + v, 0) / cesScores.length : null;
 
-  const coachingCounts = reports
-    .map((r) => extractCoaching(r.report)?.insight_count ?? 0);
+  const coachingCounts = reports.map((r) => {
+    const v2 = extractCoachingV2(r.report);
+    if (v2) {
+      return v2.verified_llm_recommendations.length + v2.local_observations.length;
+    }
+    return extractCoaching(r.report)?.insight_count ?? 0;
+  });
   const totalCoachingInsights = coachingCounts.reduce((s, v) => s + v, 0);
 
   const upsellCounts = reports
