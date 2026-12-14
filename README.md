@@ -39,12 +39,13 @@ Core design rules:
 - Consistent structured HTTP error envelopes across all routes (`413 payload_too_large`, `400 validation_error`, `422 configuration_error`, `422 asr_empty_transcript`, `X-Request-ID`).
 - OpenAPI route inventory, auth-matrix enforcement tests, `>= 90%` test coverage gate on `src/api`, and zero-drift `npm run sync:openapi` check between FastAPI and `webui/`.
 
-### 3. Diarization Pipeline & 3-State QA (`P0–P5`, [DIARIZATION_PLAN.md](docs/DIARIZATION_PLAN.md))
+### 3. Diarization Pipeline & 3-State QA (`P0–P6`, [DIARIZATION_PLAN.md](docs/DIARIZATION_PLAN.md))
 - **P0 — Word-level PII & provenance**: PII redaction masks word metadata and redaction events; speaker support/sources serialize cleanly.
 - **P1 — Paired evaluation harness**: Fixed-role DER and QA agreement engine in `src/benchmarks/diarization_eval.py` (`audio diarize-eval`).
 - **P2 — `UNKNOWN` fallback & 3-state QA end-to-end**: Unassigned speech stays `UNKNOWN`; QA evaluates criteria as `pass`, `fail`, or `not_evaluable` across `src/compliance_qa.py`, FastAPI, and Next.js WebUI (`qa-score-panel.tsx`, dashboards) so missing speaker/evidence coverage stops pulling down agent score averages as `0%`.
 - **P4 — Local ONNX mono candidate (`sherpa_onnx`)**: Opt-in local diarization built on pinned `pyannote-segmentation-3.0` (MIT) and `3D-Speaker CAM++` (Apache-2.0) weights with SHA-256 verification and provenance manifest (`src/install/diarization_assets.py`), hardened `pyannote` device/error classification, GPU peak VRAM telemetry, and privacy-safe `audio diarize-probe`.
 - **P5 — Word-to-turn attribution & true KB-Whisper in WhisperX**: Post-redaction `word_turns_v1` (`src/core/word_turns.py`) maps individual words to speakers/overlaps (`simultaneous_overlap`, `missing_word_timestamp`) while preserving original ASR segment boundaries for downstream `ccp.py` (`< 4`) and LLM (`>= 6`) thresholds. Removed the silent downgrade of `kb-whisper` aliases to generic `large-v3` in `src/transcription/whisperx.py` and `src/install/asr_assets.py`, enabling `KBLab/kb-whisper-large` paired with `KBLab/wav2vec2-large-voxrex-swedish` alignment.
+- **P6 — Local shadow mode, gated rollout & R08 annotation scaffold**: `src/diarization_shadow.py` introduces snapshotted per-job rollout (`mode: off | shadow | active`, fail-closed defaults with `approved_audio_types=[]`), isolated privacy-safe `ShadowDiffStore` (`{state_dir}/shadow_diarization/`, zero impact on operator reports, alerts, external LLMs, or `CallStore`), safe mid-flight rollback, and CLI helpers `audio diarize-shadow` plus git-guarded `audio diarize-init-ref` to bootstrap manual R08 ground-truth annotation outside Git.
 
 ---
 
@@ -67,7 +68,7 @@ Per-file `whisperx` alignment increased turn granularity over `faster` (`090932.
 
 ### Explicit Limitations & Unblockers Before Pilot Activation
 1. **Sentiment validation leakage identified (`docs/BACKEND_REVIEW_2026-12-13.md`)**: Auditing showed 100% overlap between the existing synthetic `data/callcenter_val.csv` (500 rows, only 218 unique texts) and `data/callcenter_train.csv`. The generator was fixed (`scripts/prepare_callcenter_data.py`), and the local `cardiffnlp/twitter-xlm-roberta-base-sentiment` model scored `71.6%` overall on the 218 unique texts — with only `35.3%` (`24/68`) recall on positive texts. Real Swedish call-center telephony evaluation (`DATA-01`) remains open.
-2. **Default backend activation gates (`R08`, `R04`)**: Default diarization remains `"heuristic"` and default ASR remains `"faster"`. Advancing to P6 (parallel shadow mode & default switch) requires a manually annotated, out-of-Git `ReferenceCall` corpus (`R08`) for true speaker DER and role-F1 verification. `customers.mode` remains `disabled` until `R04`.
+2. **Default backend activation gates (`R08`, `R04`)**: Default diarization remains `"heuristic"` (`mode="off"`) and default ASR remains `"faster"`. Local shadow diffing (`audio diarize-shadow`) is live, while switching `mode="active"` for any audio type still requires a manually reviewed, out-of-Git `ReferenceCall` corpus (`audio diarize-init-ref` -> `audio diarize-eval`, `R08`) to validate true speaker DER and role-F1. `customers.mode` remains `disabled` until `R04`.
 
 ---
 

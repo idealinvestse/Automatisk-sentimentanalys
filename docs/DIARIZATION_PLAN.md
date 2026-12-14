@@ -207,3 +207,29 @@ Ingen kvalitetsvinst på riktiga samtal har fastställts.
 
   Per fil med `sherpa_onnx:2` ökade `whisperx` (`kb-whisper-large` + `voxrex`) granuläriteten jämfört med `faster` (`090932.wav`: 28 → 35 ordturer, `104207.wav`: 5 → 12 ordturer) och fångade fler överlappande ord som `UNKNOWN` (29 vs 18 totalt), till priset av ~2,5–2,9 GB ASR-VRAM (`asr_peak_gpu_mb` per fil upp till 2 925 MiB vs ~1 069 MiB för `faster`).
 - **Spärr före P6 och aktivering**: Standardlägena förblir `"heuristic"` och `"faster"`. Övergång till P6 (parallell skuggkörning och slutligt motorval) är fortsatt blockerad av **R08** tills en manuellt annoterad `ReferenceCall`-korpus utanför Git finns på plats för mätning av verklig talar-DER och roll-F1.
+
+### P6. Lokal skuggkörning, funktionsflagga och R08-underlag
+
+- **Skugg- och utrullningsmotor (`src/diarization_shadow.py`, `src/install/config_schema.py`, `src/pipeline.py`, `src/transcription/base.py`, `scripts/verify_pilot_policy.py`)**:
+  - `UserConfig.diarization` (`DiarizationRolloutConfig`) och `ShadowDiarizationConfig` startar **fail-closed**: `mode="off"`, `primary_backend="heuristic"`, `candidate_backend="sherpa_onnx"`, `candidate_num_speakers=2`, `approved_audio_types=[]` (tom lista — ingen ljudtyp aktiveras automatiskt) och avvisar icke-lokala/moln-backends.
+  - `resolve_effective_diarization_decision` tar en låst ögonblicksbild per jobb före ASR (`primary_fingerprint` vs `candidate_fingerprint` med SHA-256 över modell + konfig + `sherpa-onnx/manifest.json`), så en rollback (`SENTIMENT_DIARIZATION_MODE=off`) under pågående körning aldrig bryter pågående jobb medan efterföljande jobb omedelbart faller tillbaka till `heuristic` (`UNKNOWN`).
+  - Vid skuggläge (`mode="shadow"`) körs `run_shadow_comparison` efter operatörens rapport utan att ändra `CallAnalysisReport`, utan externa LLM-anrop, utan moln-ASR, utan larm och helt isolerat från `{state_dir}/calls/`. Avvikelser utan råtext sparas via `ShadowDiffStore` under `{state_dir}/shadow_diarization/` (`schema: "diarization_shadow_diff_v1"`).
+  - I `src/transcription/base.py` bevarar misslyckad icke-heuristisk diarisering `UNKNOWN` samt explicit reservmetadata (`fallback_backend="heuristic"`, `fallback_from`, `speaker_assigned=False`) utan tyst molnväxling.
+- **Verifierad live-skuggkörning offline på RTX 5070 (`sv_callcenter`, 5 mono 8 kHz WAV-filer, `HF_HUB_OFFLINE=1`, `faster` + `kb-whisper-large` → `sherpa_onnx:2`)**:
+  - Resultat från `python -m src.evaluate audio diarize-shadow`: `total_records=5`, `candidate_ok_count=5`, `candidate_error_count=0`, `qa_status_changed_count=5` (`not_evaluable` → `failed`), `mean_delta_assigned_word_ratio=+0,9324` (`+93,24` procentenheter), `mean_delta_word_turns=+9,0`, `source_segment_count_preserved=True` på 5/5 filer, separata fingeravtryck (`12d281432907781b` vs `c9004171e39088b3`) och `0` text- eller PII-läckor i `ShadowDiffStore`-filerna.
+
+  | Fil | Ljudtyp | OK | Skugg-tid (s) | Tilldelade ord (Primär → Kand) | Ordturer (Primär → Kand) | QA-status (Primär → Kand, poäng) |
+  |---|---|---|---:|---:|---:|---|
+  | `090932.wav` | `mono` | OK | 18,848 | 0,0 % → 84,9 % | 1 → 28 | `not_evaluable` → `failed` (24,8) |
+  | `091922.wav` | `mono` | OK | 2,894 | 0,0 % → 93,9 % | 1 → 5 | `not_evaluable` → `failed` (24,8) |
+  | `100545.wav` | `mono` | OK | 6,033 | 0,0 % → 93,1 % | 1 → 8 | `not_evaluable` → `failed` (24,8) |
+  | `103330.wav` | `mono` | OK | 5,233 | 0,0 % → 100,0 % | 1 → 4 | `not_evaluable` → `failed` (24,8) |
+  | `104207.wav` | `mono` | OK | 6,538 | 0,0 % → 94,3 % | 1 → 5 | `not_evaluable` → `failed` (20,0) |
+
+- **Nästa steg för R08 & aktiveringsbeslut (`audio diarize-init-ref`)**: Skapa ett lokalt, ej incheckat `ReferenceCall`-utkast med `build_reference_call_skeletons` (som vägrar skriva i spårade mappar som `docs/` eller `samples/`), granska roll/tidsgränser manuellt i `data/import/` och kör sedan fast rollutvärdering:
+
+  ```powershell
+  python -m src.evaluate audio diarize-init-ref --pack sv_callcenter --output data/import/r08_reference_draft.yaml
+  # Granska och justera talarroller/överlapp manuellt i data/import/r08_reference_draft.yaml, kör därefter:
+  python -m src.evaluate audio diarize-eval data/import/r08_reference_draft.yaml --baseline heuristic --candidate sherpa_onnx --candidate-num-speakers 2
+  ```
