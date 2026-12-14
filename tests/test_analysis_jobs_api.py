@@ -230,18 +230,26 @@ def _isolated_jobs_and_store(
 ) -> Iterator[tuple[AnalysisJobManager, CallStore]]:
     store = CallStore(tmp_path / "state")
     manager = AnalysisJobManager(tmp_path / "state", max_queued=max_queued)
+    had_store = hasattr(app.state, "call_store")
     prev_store = getattr(app.state, "call_store", None)
+    had_manager = hasattr(app.state, "analysis_jobs")
     prev_manager = getattr(app.state, "analysis_jobs", None)
-    monkeypatch.setattr(app.state, "call_store", store)
-    monkeypatch.setattr(app.state, "analysis_jobs", manager)
+    app.state.call_store = store
+    app.state.analysis_jobs = manager
     # Keep PII regex active without loading HF NER model repeatedly in unit tests.
     monkeypatch.setattr("transformers.pipeline", MagicMock(side_effect=OSError("offline test")))
     try:
         yield manager, store
     finally:
         manager._executor.shutdown(wait=True, cancel_futures=False)
-        monkeypatch.setattr(app.state, "call_store", prev_store)
-        monkeypatch.setattr(app.state, "analysis_jobs", prev_manager)
+        if had_store:
+            app.state.call_store = prev_store
+        elif hasattr(app.state, "call_store"):
+            delattr(app.state, "call_store")
+        if had_manager:
+            app.state.analysis_jobs = prev_manager
+        elif hasattr(app.state, "analysis_jobs"):
+            delattr(app.state, "analysis_jobs")
 
 
 def _wait_terminal_status(job_id: str, timeout: float = 5.0) -> str:
