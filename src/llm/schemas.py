@@ -96,6 +96,10 @@ class EvidenceSpan(BaseModel):
     turn_index: int | None = Field(
         default=None, description="0-based turn number in the conversation."
     )
+    turn_id: str | None = Field(
+        default=None,
+        description="Verified turn identifier (e.g. 't2') matching the report turn view.",
+    )
     segment_id: int | None = Field(
         default=None,
         description="0-based segment index in the transcript (alias of turn when 1:1).",
@@ -202,12 +206,134 @@ class ActionableSummary(BaseModel):
     )
 
 
-class AgentAssessment(BaseModel):
-    """Assessment of the agent's performance with evidence (key for callcenter KPIs).
+class CoachingEvidenceRef(BaseModel):
+    """Server-verified turn/quote reference backing an LLM coaching recommendation."""
 
-    Enhanced in Fas 4.1: now includes structured coaching recs with evidence_spans (from LLM in 4.1.2)
-    and is merged with local quantitative metrics from agent_performance engine.
-    """
+    model_config = ConfigDict(extra="forbid")
+
+    turn_id: str = Field(..., min_length=1)
+    role: Literal["agent", "customer", "unknown"] = "unknown"
+    quote: str = Field(..., min_length=1)
+    speaker_source: str | None = None
+    start: float | None = None
+    end: float | None = None
+    timing_source: Literal["word_timestamps", "segment_fallback", "missing"] = "missing"
+    segment_indices: list[int] = Field(default_factory=list)
+
+
+class CoachingRecommendationV2(BaseModel):
+    """Strict schema for new LLM coaching recommendations (PR 04 / AUD-22)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    category: str = Field(..., min_length=1)
+    priority: Literal["high", "medium", "low"]
+    observation: str = Field(..., min_length=1)
+    evidence_refs: list[CoachingEvidenceRef] = Field(default_factory=list)
+    reviewed_range: list[str] = Field(default_factory=list)
+    alternative: str | None = None
+    potential_impact: str | None = None
+    exercise: str = Field(..., min_length=1)
+    follow_up_metric: str = Field(..., min_length=1)
+    source: Literal["llm", "rule", "human"] = "llm"
+    review_status: Literal["pending", "accepted", "modified", "rejected"] = "pending"
+    verified: bool = False
+    verification_note: str | None = None
+    recommendation: str | None = None
+
+    @model_validator(mode="after")
+    def _validate_required_fields(self) -> CoachingRecommendationV2:
+        for field_name in ("category", "observation", "exercise", "follow_up_metric"):
+            val = getattr(self, field_name)
+            if not isinstance(val, str) or not val.strip():
+                raise ValueError(f"{field_name} must be non-empty")
+            setattr(self, field_name, val.strip())
+        if not self.evidence_refs and len(self.reviewed_range) != 2:
+            raise ValueError(
+                "CoachingRecommendationV2 requires at least one evidence_ref or a 2-turn reviewed_range"
+            )
+        return self
+
+
+def adapt_historical_coaching_recommendation(raw: dict[str, Any]) -> dict[str, Any]:
+    """Read adapter for historical pre-PR-04 coaching objects without marking them verified."""
+    if not isinstance(raw, dict):
+        return {
+            "category": "legacy",
+            "priority": "medium",
+            "observation": "",
+            "evidence_refs": [],
+            "reviewed_range": [],
+            "exercise": "",
+            "follow_up_metric": "legacy_unverified",
+            "source": "llm",
+            "review_status": "pending",
+            "verified": False,
+            "legacy_unverified": True,
+        }
+    refs: list[dict[str, Any]] = []
+    for sp in raw.get("evidence_spans") or []:
+        if isinstance(sp, dict) and sp.get("text"):
+            refs.append(
+                {
+                    "turn_id": sp.get("turn_id") or f"t{int(sp.get('turn_index') or 0) + 1}",
+                    "role": sp.get("speaker_role")
+                    if sp.get("speaker_role") in {"agent", "customer"}
+                    else "unknown",
+                    "quote": str(sp["text"]),
+                    "start": sp.get("start"),
+                    "end": sp.get("end"),
+                    "timing_source": "segment_fallback"
+                    if sp.get("start") is not None
+                    else "missing",
+                    "segment_indices": (
+                        [int(sp["segment_id"])] if isinstance(sp.get("segment_id"), int) else []
+                    ),
+                }
+            )
+    return {
+        "category": str(raw.get("category") or "general"),
+        "priority": (
+            raw["priority"] if raw.get("priority") in {"high", "medium", "low"} else "medium"
+        ),
+        "observation": str(raw.get("observation") or raw.get("recommendation") or ""),
+        "evidence_refs": refs if refs else list(raw.get("evidence_refs") or []),
+        "reviewed_range": list(raw.get("reviewed_range") or []),
+        "alternative": raw.get("alternative"),
+        "potential_impact": raw.get("potential_impact"),
+        "exercise": str(raw.get("exercise") or raw.get("recommendation") or ""),
+        "follow_up_metric": str(raw.get("follow_up_metric") or "legacy_unverified"),
+        "source": "llm",
+        "review_status": "pending",
+        "verified": False,
+        "legacy_unverified": True,
+        "recommendation": raw.get("recommendation"),
+    }
+
+
+def adapt_historical_call_llm_output(data: dict[str, Any]) -> dict[str, Any]:
+    """Read legacy stored CallLLMOutput dicts safely without claiming PR 04 verification."""
+    if not isinstance(data, dict):
+        return {}
+    copied = dict(data)
+    assess = copied.get("agent_assessment")
+    if isinstance(assess, dict):
+        assess_copy = dict(assess)
+        raw_recs = assess_copy.get("specific_coaching_recommendations")
+        if isinstance(raw_recs, list):
+            adapted_recs: list[dict[str, Any]] = []
+            for rec in raw_recs:
+                if isinstance(rec, dict) and rec.get("verified") is True and rec.get("observation"):
+                    adapted_recs.append(dict(rec))
+                elif isinstance(rec, dict):
+                    adapted_recs.append(adapt_historical_coaching_recommendation(rec))
+            assess_copy["specific_coaching_recommendations"] = adapted_recs
+        copied["agent_assessment"] = assess_copy
+    return copied
+
+
+class AgentAssessment(BaseModel):
+    """Assessment of the agent's performance with verified coaching evidence (Fas 4.1 + PR 04)."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -231,14 +357,15 @@ class AgentAssessment(BaseModel):
         default_factory=list,
         description="Exact turns/phrases that justify the empathy score and flags.",
     )
-    specific_coaching_recommendations: list[dict[str, Any]] = Field(
+    specific_coaching_recommendations: list[CoachingRecommendationV2] = Field(
         default_factory=list,
-        description=(
-            "Actionable, evidence-based coaching items. Each item: "
-            "{'recommendation': str, 'evidence_spans': list[EvidenceSpan], 'priority': 'high'|'medium'|'low', 'category': str}. "
-            "Produced by Mistral (4.1.2) or hybrid rules."
-        ),
+        description="Strict verified coaching recommendations (CoachingRecommendationV2).",
     )
+    rejected_recommendations: list[dict[str, Any]] = Field(
+        default_factory=list,
+        description="Reason-coded entries for rejected LLM recommendations without raw quotes.",
+    )
+    validation_method_version: str = "llm_evidence_v2"
     overall_assessment: str | None = Field(
         None, description="Concise Swedish overall judgment suitable for coach review."
     )

@@ -35,7 +35,8 @@ from typing import Any
 from ..core.models import Segment
 from .groq_client import GroqClient
 from .pii_redactor import redact_segments
-from .prompts import build_user_prompt, get_system_prompt
+from .prompts import PROMPT_VERSION, build_user_prompt, get_system_prompt
+from .response_validation import VALIDATION_METHOD_VERSION, validate_call_llm_response
 from .schemas import GROQ_DEFAULT_MODEL, LLM_OUTPUT_JSON_SCHEMA, CallLLMOutput
 from .transcript_utils import build_role_labeled_transcript, make_transcript_hash
 
@@ -120,14 +121,28 @@ class GroqAnalyzer:
             anonymize_before_llm = _check_profile_anonymize(profile_name)
 
         # PII redaction before sending to Groq (GDPR: US/Saudi data centers)
-        segments_for_llm = redact_segments(segments, profile_name=profile_name)
+        try:
+            segments_for_llm = redact_segments(segments, profile_name=profile_name)
+        except Exception as exc:
+            logger.error("Groq PII redaction failed; aborting LLM call: %s", exc)
+            return {
+                "error": "pii_redaction_failed",
+                "fallback": True,
+                "meta": {
+                    "model": self.model,
+                    "fallback_reason": "pii_redaction_failed",
+                    "profile": profile_name,
+                    "provider": "groq",
+                    "llm_calls": 0,
+                },
+            }
         # If redact_segments didn't "change" the list, we still might have unredacted PII;
         # the anonymize_before_llm flag controls whether we consider data safe.
         # For Groq (no EU residency), always prefer redaction.
         anonymized = anonymize_before_llm or (segments_for_llm is not segments)
 
         transcript = _build_role_labeled_transcript(segments_for_llm, role_map)
-        transcript_hash = _make_transcript_hash(transcript, role_map)
+        transcript_hash = _make_transcript_hash(transcript, role_map, prompt_version=PROMPT_VERSION)
 
         # Lightweight local context (same as Mistral)
         local_ctx = {}
@@ -174,11 +189,35 @@ class GroqAnalyzer:
                 anonymize_before_llm=anonymized,
             )
 
+            validate_call_llm_response(
+                result_dict,
+                tasks=tasks,
+                segments=segments_for_llm,
+                role_map=role_map,
+                drop_invalid_evidence_spans=True,
+            )
+
             # Validate + normalize
             validated = CallLLMOutput.model_validate(result_dict)
 
             # Merge client meta
             output = validated.model_dump()
+            assess_out = output.get("agent_assessment") or {}
+            accepted_recs = (
+                len(assess_out.get("specific_coaching_recommendations") or [])
+                if isinstance(assess_out, dict)
+                else 0
+            )
+            rejected_recs = (
+                assess_out.get("rejected_recommendations") or []
+                if isinstance(assess_out, dict)
+                else []
+            )
+            rejection_reasons = [
+                str(item.get("reason"))
+                for item in rejected_recs
+                if isinstance(item, dict) and item.get("reason")
+            ]
             output["meta"] = {
                 **validated.meta,
                 **meta,
@@ -186,6 +225,12 @@ class GroqAnalyzer:
                 "tasks": tasks,
                 "pii_redacted": bool(anonymized),
                 "provider": "groq",
+                "prompt_version": PROMPT_VERSION,
+                "validation_method_version": VALIDATION_METHOD_VERSION,
+                "llm_calls": 0 if meta.get("cached") else 1,
+                "accepted_recommendations": accepted_recs,
+                "rejected_recommendations_count": len(rejected_recs),
+                "rejection_reasons": rejection_reasons,
             }
 
             if "model" not in output["meta"]:

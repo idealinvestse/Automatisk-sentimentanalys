@@ -761,6 +761,32 @@ def _run_fas4_enrichment_body(
             qa_res.get("risk_level") if isinstance(qa_res, dict) else "?",
         )
 
+    raw_hol_meta = llm_result.get("meta") if isinstance(llm_result, dict) else None
+    hol_meta: dict[str, Any] = raw_hol_meta if isinstance(raw_hol_meta, dict) else {}
+    hol_calls = (
+        int(hol_meta.get("llm_calls", 0 if hol_meta.get("cached") else 1))
+        if hol_meta.get("llm_used")
+        else 0
+    )
+    hol_cost = float(hol_meta.get("cost_usd") or 0.0) if hol_meta.get("llm_used") else 0.0
+    raw_qa_dict = results.get("qa")
+    qa_dict: dict[str, Any] = raw_qa_dict if isinstance(raw_qa_dict, dict) else {}
+    qa_calls = int(qa_dict.get("llm_call_count") or 0)
+    qa_cost = float(qa_dict.get("llm_cost_usd") or 0.0)
+    results["llm_telemetry"] = {
+        "llm_calls": 0 if ctx.llm_blocked else (hol_calls + qa_calls),
+        "holistic_llm_calls": 0 if ctx.llm_blocked else hol_calls,
+        "qa_llm_calls": 0 if ctx.llm_blocked else qa_calls,
+        "cost_usd": 0.0 if ctx.llm_blocked else round(hol_cost + qa_cost, 6),
+        "cached": bool(hol_meta.get("cached", False)),
+        "prompt_version": hol_meta.get("prompt_version"),
+        "validation_method_version": hol_meta.get("validation_method_version", "llm_evidence_v2"),
+        "accepted_recommendations": int(hol_meta.get("accepted_recommendations") or 0),
+        "rejected_recommendations_count": int(hol_meta.get("rejected_recommendations_count") or 0),
+        "rejection_reasons": list(hol_meta.get("rejection_reasons") or []),
+        "qa_rejected_judgments": list(qa_dict.get("llm_rejected_judgments") or []),
+    }
+
     with degrading_phase("pipeline", "alerting", results=results, result_key="alerts"):
         from .alerting import run_alerts_on_results
 

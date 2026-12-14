@@ -171,21 +171,23 @@ class TestComplianceQA:
         assert qa.coverage == 0.562
 
     def test_llm_resolution_guard_blocks_unresolved_and_incomplete_pending(self) -> None:
-        class _OverOptimisticClient:
+        class _OverOptimisticUnresolvedClient:
             def structured_chat(self, **_kwargs):
                 return {
                     "score": 0.95,
                     "passed": True,
-                    "evidence": ["Tack"],
+                    "evidence_refs": [
+                        {"turn_id": "t1", "role": "agent", "quote": "Kan du testa igen?"}
+                    ],
+                    "evidence": ["Kan du testa igen?"],
                     "reason": "Löst",
                 }, {"cost_usd": 0.0}
 
-        class _StubAnalyzer:
-            client = _OverOptimisticClient()
-
-        scorer = QAScorer(scorecard_path="standard_support_v1", analyzer=_StubAnalyzer())
-
-        unresolved_qa = scorer.score_conversation(
+        scorer_unresolved = QAScorer(
+            scorecard_path="standard_support_v1",
+            analyzer=type("_StubA", (), {"client": _OverOptimisticUnresolvedClient()})(),
+        )
+        unresolved_qa = scorer_unresolved.score_conversation(
             [
                 {"speaker": "agent", "text": "Kan du testa igen?"},
                 {
@@ -202,7 +204,23 @@ class TestComplianceQA:
         assert unresolved_qa.resolution_confirmed is False
         assert "resolution:unresolved_objection" in unresolved_qa.llm_override_blocked
 
-        pending_no_tf_qa = scorer.score_conversation(
+        class _OverOptimisticPendingClient:
+            def structured_chat(self, **_kwargs):
+                return {
+                    "score": 0.95,
+                    "passed": True,
+                    "evidence_refs": [
+                        {"turn_id": "t2", "role": "agent", "quote": "Jag återkommer."}
+                    ],
+                    "evidence": ["Jag återkommer."],
+                    "reason": "Löst",
+                }, {"cost_usd": 0.0}
+
+        scorer_pending = QAScorer(
+            scorecard_path="standard_support_v1",
+            analyzer=type("_StubB", (), {"client": _OverOptimisticPendingClient()})(),
+        )
+        pending_no_tf_qa = scorer_pending.score_conversation(
             [
                 {"speaker": "customer", "text": "När får jag besked om fakturan?"},
                 {"speaker": "agent", "text": "Jag återkommer."},
@@ -216,6 +234,54 @@ class TestComplianceQA:
         assert pending_no_tf_qa.resolution_status == "pending"
         assert pending_no_tf_qa.resolution_timeframe is False
         assert "resolution:incomplete_pending" in pending_no_tf_qa.llm_override_blocked
+
+    def test_invalid_qa_judgment_is_rejected_without_json_quote_or_retry(self) -> None:
+        calls = 0
+
+        class _FabricatingJudgeClient:
+            def structured_chat(self, **_kwargs):
+                nonlocal calls
+                calls += 1
+                return {
+                    "score": 0.95,
+                    "passed": True,
+                    "evidence": [],
+                    "reason": "Påstådd uppfyllelse",
+                }, {"cost_usd": 0.01}
+
+        scorer = QAScorer(
+            scorecard={
+                "name": "reject_test",
+                "version": "1",
+                "overall_pass_threshold": 75,
+                "criteria": [
+                    {
+                        "id": "compliance_script",
+                        "description": "Script",
+                        "weight": 15,
+                        "detection_method": "llm",
+                    }
+                ],
+            },
+            analyzer=type("_StubC", (), {"client": _FabricatingJudgeClient()})(),
+        )
+        qa = scorer.score_conversation(
+            [
+                {"speaker": "customer", "text": "Hej."},
+                {"speaker": "agent", "text": "Vad gäller det?"},
+            ],
+            role_map={"agent": "agent", "customer": "customer"},
+        )
+        assert calls == 1
+        assert qa.status == "not_evaluable"
+        assert qa.passed is None
+        assert qa.llm_call_count == 1
+        assert qa.llm_rejected_judgments == [
+            {"criterion": "compliance_script", "reason": "missing_evidence"}
+        ]
+        crit = qa.criteria_results[0]
+        assert crit.status == "not_evaluable"
+        assert crit.evidence and "{" not in crit.evidence[0]
 
 
 class TestPiiSafetyInLlmQaPath:

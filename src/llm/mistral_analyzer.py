@@ -60,8 +60,8 @@ from typing import Any
 from ..core.models import Segment
 from .openrouter_client import OpenRouterClient
 from .pii_redactor import redact_segments
-from .prompts import build_user_prompt, get_system_prompt
-from .response_validation import validate_call_llm_response
+from .prompts import PROMPT_VERSION, build_user_prompt, get_system_prompt
+from .response_validation import VALIDATION_METHOD_VERSION, validate_call_llm_response
 from .schemas import LLM_OUTPUT_JSON_SCHEMA, CallLLMOutput
 from .transcript_utils import build_role_labeled_transcript, make_transcript_hash
 
@@ -135,14 +135,30 @@ class ConversationMistralAnalyzer:
         tasks = tasks or self.SUPPORTED_TASKS
         tasks = [t for t in tasks if t in self.SUPPORTED_TASKS]
 
+        segments_for_llm: list[dict[str, Any]] | list[Segment]
         # Optional PII redaction before any external LLM call (Fas 3.4 follow-up)
-        segments_for_llm = redact_segments(segments, profile_name=profile_name)
+        try:
+            segments_for_llm = redact_segments(segments, profile_name=profile_name)
+        except Exception as exc:
+            if _profile_requires_anonymize(profile_name):
+                logger.error("Mistral PII redaction failed; aborting LLM call: %s", exc)
+                return {
+                    "error": "pii_redaction_failed",
+                    "fallback": True,
+                    "meta": {
+                        "model": self.model,
+                        "fallback_reason": "pii_redaction_failed",
+                        "profile": profile_name,
+                        "llm_calls": 0,
+                    },
+                }
+            segments_for_llm = segments
         anonymized = (
             segments_for_llm is not segments
         )  # simple heuristic: if list identity changed or content redacted
 
         transcript = _build_role_labeled_transcript(segments_for_llm, role_map)
-        transcript_hash = _make_transcript_hash(transcript, role_map)
+        transcript_hash = _make_transcript_hash(transcript, role_map, prompt_version=PROMPT_VERSION)
 
         # Lightweight local context (do not send huge objects)
         local_ctx = {}
@@ -191,19 +207,47 @@ class ConversationMistralAnalyzer:
                 transcript_hash=transcript_hash,
             )
 
-            validate_call_llm_response(result_dict, tasks=tasks, segments=segments_for_llm)
+            validate_call_llm_response(
+                result_dict,
+                tasks=tasks,
+                segments=segments_for_llm,
+                role_map=role_map,
+                drop_invalid_evidence_spans=True,
+            )
 
             # Validate + normalize
             validated = CallLLMOutput.model_validate(result_dict)
 
             # Merge client meta into the model meta
             output = validated.model_dump()
+            assess_out = output.get("agent_assessment") or {}
+            accepted_recs = (
+                len(assess_out.get("specific_coaching_recommendations") or [])
+                if isinstance(assess_out, dict)
+                else 0
+            )
+            rejected_recs = (
+                assess_out.get("rejected_recommendations") or []
+                if isinstance(assess_out, dict)
+                else []
+            )
+            rejection_reasons = [
+                str(item.get("reason"))
+                for item in rejected_recs
+                if isinstance(item, dict) and item.get("reason")
+            ]
             output["meta"] = {
                 **validated.meta,
                 **meta,
                 "profile": profile_name,
                 "tasks": tasks,
                 "pii_redacted": bool(anonymized),
+                "prompt_version": PROMPT_VERSION,
+                "validation_method_version": VALIDATION_METHOD_VERSION,
+                "llm_calls": 0 if meta.get("cached") else 1,
+                "accepted_recommendations": accepted_recs,
+                "rejected_recommendations_count": len(rejected_recs),
+                "rejection_reasons": rejection_reasons,
             }
 
             # Ensure we always have the top-level model key for convenience
@@ -245,3 +289,14 @@ class ConversationMistralAnalyzer:
             "negative_count": neg,
             "negative_ratio": round(neg / max(1, len(sentiment_results)), 3),
         }
+
+
+def _profile_requires_anonymize(profile_name: str) -> bool:
+    """Return True if the active profile requires anonymize_before_llm."""
+    try:
+        from ..profiles import resolve_profile
+
+        _, spec = resolve_profile(profile=profile_name)
+        return bool(((spec or {}).get("llm") or {}).get("anonymize_before_llm"))
+    except Exception:
+        return False

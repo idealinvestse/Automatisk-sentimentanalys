@@ -301,6 +301,7 @@ class OpenRouterClient:
     ) -> str:
         """Content-addressable key. Includes everything that affects the LLM output."""
         payload = {
+            "cache_schema_version": "llm_evidence_v2",
             "model": model,
             "task": task_name,
             "transcript_hash": transcript_hash or "",

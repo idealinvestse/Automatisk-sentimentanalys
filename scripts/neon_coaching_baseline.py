@@ -24,8 +24,12 @@ from src.agent_performance import (  # noqa: E402
 from src.analysis.active_listening import ActiveListeningBehaviorAnalyzer  # noqa: E402
 from src.analysis.resolution_probability import ResolutionProbabilityPredictor  # noqa: E402
 from src.caching import AggregateCache, precompute_agent_aggregates  # noqa: E402
-from src.compliance_qa import score_call_with_default_scorecard  # noqa: E402
+from src.compliance_qa import QAScorer, score_call_with_default_scorecard  # noqa: E402
 from src.core.models import AnalysisContext, Segment  # noqa: E402
+from src.llm.response_validation import (  # noqa: E402
+    validate_coaching_recommendations,
+    validate_qa_llm_judgment,
+)
 
 DEFAULT_CASES_PATH = REPO_ROOT / "docs" / "NEON_COACHING_CASES.json"
 DEFAULT_OUTPUT_PATH = REPO_ROOT / "reports" / "neon_coaching_baseline_local.json"
@@ -302,8 +306,66 @@ def _evaluate_dialogue_or_llm_case(case: dict[str, Any], *, group: str) -> dict[
             or perf.agent.compliance_flags
         ):
             gaps.append("fabricated_fallback_scores_for_unknown_agent")
-    elif case_id in {"K11", "K17"}:
-        gaps.append("llm_evidence_and_coaching_v2_not_implemented_yet")
+    elif case_id == "K11":
+        raw_ev_refs = [
+            {"turn_id": item[0], "role": item[1], "quote": item[2]}
+            for item in (case["input"].get("invalid_evidence") or [])
+        ]
+        raw_recs = [
+            case["input"].get("invalid_recommendation"),
+            {
+                "category": "ownership",
+                "priority": "medium",
+                "observation": "Test",
+                "evidence_refs": raw_ev_refs,
+                "exercise": "Övning",
+                "follow_up_metric": "metric",
+            },
+        ]
+        acc_recs, _ = validate_coaching_recommendations(
+            raw_recs, segments=segments, role_map=role_map
+        )
+        ok_ev, _, _, _ = validate_qa_llm_judgment(
+            {
+                "score": 0.9,
+                "passed": True,
+                "evidence_refs": raw_ev_refs,
+                "reason": "stub",
+            },
+            segments=segments,
+            role_map=role_map,
+            target_role="agent",
+        )
+        no_llm_crit = {
+            "id": "tone_professional",
+            "description": "Test",
+            "weight": 10,
+            "detection_method": "llm",
+        }
+
+        class _InvalidJudgeClient:
+            def structured_chat(self, **_kwargs):
+                return {
+                    "score": 0.9,
+                    "passed": True,
+                    "evidence_refs": raw_ev_refs,
+                    "reason": "stub",
+                }, {"cost_usd": 0.0}
+
+        class _StubAnalyzer:
+            client = _InvalidJudgeClient()
+
+        qa_invalid = QAScorer(
+            scorecard={
+                "name": "k11",
+                "version": "1",
+                "overall_pass_threshold": 75,
+                "criteria": [no_llm_crit],
+            },
+            analyzer=_StubAnalyzer(),
+        ).score_conversation(segments, role_map=role_map)
+        if ok_ev or acc_recs or qa_invalid.passed is True:
+            gaps.append("invalid_llm_evidence_accepted")
     elif case_id == "K14":
         if qa.get("resolution_status") != expect["resolution"]:
             gaps.append("pending_resolution_status_mismatch")
@@ -313,7 +375,69 @@ def _evaluate_dialogue_or_llm_case(case: dict[str, Any], *, group: str) -> dict[
             gaps.append("pending_timeframe_mismatch")
         if (criteria_status.get("closing") == "passed") is not expect["closing_passed"]:
             gaps.append("closing_passed_mismatch")
-        gaps.append("llm_evidence_and_coaching_v2_not_implemented_yet")
+        acc14, _ = validate_coaching_recommendations(
+            [
+                {
+                    "category": "ownership",
+                    "priority": "medium",
+                    "observation": "Telefonisten tar ansvar utan konkret tidsram.",
+                    "evidence_refs": [
+                        {"turn_id": "t2", "role": "agent", "quote": "Jag återkommer."}
+                    ],
+                    "reviewed_range": ["t1", "t3"],
+                    "alternative": "Jag återkommer senast kl 15 i morgon.",
+                    "potential_impact": "Tydligare förväntan minskar återanrop.",
+                    "exercise": "Avsluta öppna ärenden med ansvarig, kontaktväg och verifierad tidsram.",
+                    "follow_up_metric": "pending_with_verified_timeframe",
+                }
+            ],
+            segments=segments,
+            role_map=role_map,
+        )
+        if (
+            len(acc14) != 1
+            or acc14[0]["category"] != expect["coaching_category"]
+            or acc14[0]["evidence_refs"][0]["turn_id"] != expect["evidence_turn"]
+            or acc14[0]["review_status"] != "pending"
+        ):
+            gaps.append("k14_verified_coaching_v2_failed")
+        gaps.append("webui_coaching_v2_not_implemented_yet")
+    elif case_id == "K17":
+        val_ev = case["input"].get("valid_evidence") or []
+        inval_ev = case["input"].get("invalid_evidence") or []
+        acc17, rej17 = validate_coaching_recommendations(
+            [
+                {
+                    "category": "followup",
+                    "priority": "medium",
+                    "observation": "Tidsram saknar klockslag.",
+                    "evidence_refs": [
+                        {"turn_id": val_ev[0], "role": val_ev[1], "quote": val_ev[2]}
+                    ],
+                    "exercise": "Lägg till klockslag.",
+                    "follow_up_metric": "pending_with_verified_timeframe",
+                },
+                {
+                    "category": "followup",
+                    "priority": "low",
+                    "observation": "Fel tur.",
+                    "evidence_refs": [
+                        {"turn_id": item[0], "role": item[1], "quote": item[2]} for item in inval_ev
+                    ],
+                    "exercise": "Test",
+                    "follow_up_metric": "metric",
+                },
+            ],
+            segments=segments,
+            role_map=role_map,
+        )
+        if (
+            len(acc17) != expect["visible_verified_recommendations"]
+            or acc17[0]["evidence_refs"][0]["turn_id"] != expect["anchor"]
+            or len(rej17) != 1
+        ):
+            gaps.append("k17_partial_validation_failed")
+        gaps.append("webui_coaching_v2_not_implemented_yet")
     elif case_id == "K12":
         if qa.get("resolution_status") != expect["resolution"]:
             gaps.append("resolution_status_mismatch")

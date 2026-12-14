@@ -20,7 +20,11 @@ from src.llm.mistral_analyzer import (
     ConversationMistralAnalyzer,
     _build_role_labeled_transcript,
 )
-from src.llm.schemas import LLM_OUTPUT_JSON_SCHEMA, CallLLMOutput
+from src.llm.schemas import (
+    LLM_OUTPUT_JSON_SCHEMA,
+    CallLLMOutput,
+    adapt_historical_call_llm_output,
+)
 
 
 def test_schemas_produce_strict_compatible_json_schema():
@@ -66,12 +70,23 @@ def test_schema_validation_roundtrip():
             ],
             "specific_coaching_recommendations": [
                 {
-                    "recommendation": "Säg 'Jag förstår att det är frustrerande' direkt efter kundens klagomål.",
-                    "evidence_spans": [
-                        {"text": "Fakturan var helt fel", "speaker_role": "customer"}
-                    ],
-                    "priority": "high",
                     "category": "empathy",
+                    "priority": "high",
+                    "observation": "Agenten missade att bekräfta kundens frustration efter fakturaklagomålet.",
+                    "evidence_refs": [
+                        {
+                            "turn_id": "t2",
+                            "role": "agent",
+                            "quote": "Jag skickar en ny.",
+                        }
+                    ],
+                    "reviewed_range": ["t1", "t2"],
+                    "alternative": "Jag förstår att det är frustrerande att fakturan blev fel.",
+                    "potential_impact": "Dämpar frustration tidigt i samtalet.",
+                    "exercise": "Öva på att spegla känsla innan lösningssteg.",
+                    "follow_up_metric": "empathy_on_frustration",
+                    "source": "llm",
+                    "review_status": "pending",
                 }
             ],
             "overall_assessment": "Agenten behöver träna empati-fraser vid fakturaärenden.",
@@ -90,9 +105,30 @@ def test_schema_validation_roundtrip():
     assert assess.empathy_score == 0.35
     assert len(assess.specific_coaching_recommendations) >= 1
     rec = assess.specific_coaching_recommendations[0]
-    assert "recommendation" in rec
-    assert "evidence_spans" in rec
+    assert rec.observation
+    assert rec.evidence_refs
     assert assess.overall_assessment is not None
+
+
+def test_historical_call_llm_output_adapter_marks_legacy_unverified():
+    legacy_payload = {
+        "agent_assessment": {
+            "empathy_score": 0.4,
+            "specific_coaching_recommendations": [
+                {
+                    "recommendation": "Säg 'Jag förstår'",
+                    "evidence_spans": [{"text": "Fakturan var fel", "speaker_role": "customer"}],
+                    "priority": "high",
+                    "category": "empathy",
+                }
+            ],
+        }
+    }
+    adapted = adapt_historical_call_llm_output(legacy_payload)
+    rec = adapted["agent_assessment"]["specific_coaching_recommendations"][0]
+    assert rec["verified"] is False
+    assert rec["legacy_unverified"] is True
+    assert rec["review_status"] == "pending"
 
 
 def test_schema_rejects_extra_fields():
@@ -351,6 +387,7 @@ def test_groq_analyzer_allows_with_eu_residency():
     out = analyzer.analyze_full_conversation(
         segments=[{"text": "test", "speaker": "SPEAKER_0"}],
         role_map={"SPEAKER_0": "agent"},
+        tasks=["trajectory"],
         anonymize_before_llm=False,  # GDPR gate passes because eu_residency=True
     )
 
