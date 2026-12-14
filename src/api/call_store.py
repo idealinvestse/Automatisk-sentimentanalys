@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import copy
 import hashlib
 import json
 import logging
@@ -15,6 +16,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from ..core.assessment_review import (
+    AssessmentInvalidationEvent,
     AssessmentRevision,
     build_assessment_revision,
     create_coach_review_event,
@@ -325,6 +327,7 @@ class CallStore:
             revision = 1 if existing is None else int(existing.get("revision") or 1) + 1
             existing_asm_revs = list((existing or {}).get("assessment_revisions") or [])
             existing_reviews = list((existing or {}).get("coach_reviews") or [])
+            existing_invalidations = list((existing or {}).get("assessment_invalidations") or [])
 
             final_report = (
                 payload.get("report")
@@ -398,6 +401,7 @@ class CallStore:
                 "provenance": provenance,
                 "assessment_revisions": existing_asm_revs,
                 "coach_reviews": existing_reviews,
+                "assessment_invalidations": existing_invalidations,
             }
             self._atomic_write_unlocked(path, doc)
             return doc
@@ -577,14 +581,101 @@ class CallStore:
             }
 
     def get_assessment_state(self, call_id: str) -> dict[str, Any] | None:
-        """Return resolved current revision, active overlays, and stale prior reviews."""
+        """Return resolved current revision, active overlays, and stale/invalidated state."""
         doc = self.get(call_id)
         if doc is None:
             return None
         return resolve_assessment_state(
             list(doc.get("assessment_revisions") or []),
             list(doc.get("coach_reviews") or []),
+            list(doc.get("assessment_invalidations") or []),
         )
+
+    def invalidate_assessments(
+        self,
+        *,
+        reason: str,
+        invalidated_by: str = "operator",
+        assessment_method_versions: Sequence[str] = ("qa_coaching_support_v2",),
+        target_call_ids: Sequence[str] | None = None,
+    ) -> dict[str, Any]:
+        """Append immutable invalidation markers without deleting prior assessment revisions."""
+        target_methods = {
+            str(ver).strip() for ver in assessment_method_versions if str(ver).strip()
+        }
+        now = _utc_now()
+        affected_calls: list[str] = []
+        invalidated_ids: list[str] = []
+
+        with self._lock:
+            paths = (
+                [self._path(cid) for cid in target_call_ids]
+                if target_call_ids is not None
+                else sorted(self._root.glob("*.json"))
+            )
+            for path in paths:
+                existing = self._read_unlocked(path)
+                if existing is None:
+                    continue
+                cid = str(existing.get("id") or path.stem)
+                revs = list(existing.get("assessment_revisions") or [])
+                invs = list(existing.get("assessment_invalidations") or [])
+                already_inv = {
+                    str(inv.get("assessment_id")) for inv in invs if isinstance(inv, dict)
+                }
+                new_events: list[dict[str, Any]] = []
+                for rev in revs:
+                    if not isinstance(rev, dict):
+                        continue
+                    asm_id = str(rev.get("assessment_id") or "")
+                    method_ver = str(rev.get("assessment_method_version") or "")
+                    if asm_id and method_ver in target_methods and asm_id not in already_inv:
+                        event = AssessmentInvalidationEvent(
+                            invalidation_id=f"inv_{uuid.uuid4().hex[:12]}",
+                            assessment_id=asm_id,
+                            call_id=cid,
+                            reason=reason,
+                            invalidated_by=invalidated_by,
+                            invalidated_at=now,
+                        )
+                        new_events.append(event.model_dump(mode="json"))
+                        already_inv.add(asm_id)
+                        invalidated_ids.append(asm_id)
+
+                if not new_events:
+                    continue
+
+                updated = copy.deepcopy(existing)
+                updated_invs = [*invs, *new_events]
+                updated["assessment_invalidations"] = updated_invs
+                fallback_available = any(
+                    isinstance(r, dict) and str(r.get("assessment_id") or "") not in already_inv
+                    for r in revs
+                )
+                report_obj = updated.get("report")
+                if not isinstance(report_obj, dict):
+                    report_obj = {}
+                    updated["report"] = report_obj
+                results_obj = report_obj.get("results")
+                if not isinstance(results_obj, dict):
+                    results_obj = {}
+                    report_obj["results"] = results_obj
+                results_obj["coaching_v2_rollback"] = {
+                    "invalidated": True,
+                    "reason": reason,
+                    "invalidated_by": invalidated_by,
+                    "invalidated_at": now,
+                    "fallback_available": fallback_available,
+                }
+                updated["revision"] = int(existing.get("revision") or 1) + 1
+                updated["updated_at"] = now
+                self._atomic_write_unlocked(path, updated)
+                affected_calls.append(cid)
+
+        return {
+            "affected_calls": affected_calls,
+            "invalidated_assessment_ids": invalidated_ids,
+        }
 
     def get(self, call_id: str) -> dict[str, Any] | None:
         path = self._path(call_id)

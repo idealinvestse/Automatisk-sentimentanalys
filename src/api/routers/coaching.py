@@ -87,6 +87,10 @@ class CallAssessmentResponse(BaseModel):
     stale_reviews: list[dict[str, Any]]
     has_stale_reviews: bool
     effective_decisions: dict[str, dict[str, Any]]
+    current_revision_invalidated: bool = False
+    invalidations: list[dict[str, Any]] = Field(default_factory=list)
+    fallback_revision: dict[str, Any] | None = None
+    readable_revision: dict[str, Any] | None = None
 
 
 class AssessmentReviewResponse(BaseModel):
@@ -157,28 +161,35 @@ async def get_call_assessment(call_id: str, request: Request) -> CallAssessmentR
         raise HTTPException(status_code=404, detail="No QA assessment recorded for call")
 
     cur = state["current_revision"]
+    cur_invalidated = bool(state.get("current_revision_invalidated"))
+    fallback_rev = state.get("fallback_revision")
+    readable = state.get("readable_revision") or cur
     return CallAssessmentResponse(
         call_id=call_id,
         call_revision=int(doc.get("revision") or 1),
         source={
-            "scorecard_name": cur.get("scorecard_name"),
-            "scorecard_version": cur.get("scorecard_version"),
-            "assessment_method_version": cur.get("assessment_method_version"),
-            "model_id": cur.get("model_id"),
-            "prompt_version": cur.get("prompt_version"),
+            "scorecard_name": readable.get("scorecard_name"),
+            "scorecard_version": readable.get("scorecard_version"),
+            "assessment_method_version": readable.get("assessment_method_version"),
+            "model_id": readable.get("model_id"),
+            "prompt_version": readable.get("prompt_version"),
         },
-        coverage=cur.get("coverage"),
-        status=str(cur.get("status") or "not_evaluable"),
-        critical_status=str(cur.get("critical_status") or "not_applicable"),
-        approval_blocked=bool(cur.get("approval_blocked", False)),
-        approval_block_reasons=list(cur.get("approval_block_reasons") or []),
-        evidence_refs=_collect_assessment_evidence_refs(cur),
+        coverage=readable.get("coverage"),
+        status=str(readable.get("status") or "not_evaluable"),
+        critical_status=str(readable.get("critical_status") or "not_applicable"),
+        approval_blocked=bool(readable.get("approval_blocked", False)),
+        approval_block_reasons=list(readable.get("approval_block_reasons") or []),
+        evidence_refs=_collect_assessment_evidence_refs(readable),
         current_revision=cur,
         revisions=list(state.get("revisions") or []),
         active_reviews=list(state.get("active_reviews") or []),
         stale_reviews=list(state.get("stale_reviews") or []),
         has_stale_reviews=bool(state.get("has_stale_reviews")),
         effective_decisions=dict(state.get("effective_decisions") or {}),
+        current_revision_invalidated=cur_invalidated,
+        invalidations=list(state.get("invalidations") or []),
+        fallback_revision=fallback_rev,
+        readable_revision=readable,
     )
 
 

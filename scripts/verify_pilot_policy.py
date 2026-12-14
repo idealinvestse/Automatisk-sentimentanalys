@@ -79,6 +79,22 @@ def check_diarization_rollout_default() -> tuple[bool, str]:
     )
 
 
+def check_coaching_v2_rollout_default() -> tuple[bool, str]:
+    from src.install.config_schema import UserConfig
+
+    cfg = UserConfig().coaching_v2
+    if cfg.mode == "off" and cfg.approved_profiles == []:
+        return (
+            True,
+            "UserConfig.coaching_v2 default=off (approved_profiles=[])",
+        )
+    return (
+        False,
+        f"UserConfig.coaching_v2 default invalid: mode={cfg.mode!r}, "
+        f"approved={cfg.approved_profiles!r}",
+    )
+
+
 def check_production_guards() -> tuple[bool, str]:
     prod = os.environ.get("API_PRODUCTION", "").lower() in {"1", "true", "yes"}
     if not prod:
@@ -174,6 +190,21 @@ def check_runtime_pilot_locks(*, strict: bool) -> tuple[bool, list[str]]:
         else:
             messages.append(f"OK: user_config diarization.mode={diar_cfg.mode}")
 
+    cv2_cfg = getattr(cfg, "coaching_v2", None)
+    if cv2_cfg is not None:
+        if cv2_cfg.mode == "active" and (
+            not cv2_cfg.approved_profiles or not cv2_cfg.decision_record_ref.strip()
+        ):
+            msg = (
+                "user_config coaching_v2.mode=active without approved_profiles and "
+                "decision_record_ref"
+            )
+            if strict and prod:
+                return False, [f"FAIL: {msg}"]
+            messages.append(f"WARN: {msg}")
+        else:
+            messages.append(f"OK: user_config coaching_v2.mode={cv2_cfg.mode}")
+
     return True, messages
 
 
@@ -201,6 +232,7 @@ def main() -> int:
         check_llm_enabled_profiles_anonymize,
         check_asr_schema_default,
         check_diarization_rollout_default,
+        check_coaching_v2_rollout_default,
         check_production_guards,
     ):
         ok, msg = check()

@@ -100,6 +100,15 @@ class DiarizationRolloutConfig(BaseModel):
     store_dir: str = ""
 
 
+class CoachingV2RolloutConfig(BaseModel):
+    """Fail-closed rollout configuration for coaching_support_v2 (PR 10)."""
+
+    mode: Literal["off", "shadow", "active"] = "off"
+    approved_profiles: list[str] = Field(default_factory=list)
+    decision_record_ref: str = ""
+    store_dir: str = ""
+
+
 class ServicesConfig(BaseModel):
     api_enabled: bool = True
     api_host: str = "127.0.0.1"
@@ -162,6 +171,7 @@ class UserConfig(BaseModel):
     llm: LlmConfig = Field(default_factory=LlmConfig)
     services: ServicesConfig = Field(default_factory=ServicesConfig)
     diarization: DiarizationRolloutConfig = Field(default_factory=DiarizationRolloutConfig)
+    coaching_v2: CoachingV2RolloutConfig = Field(default_factory=CoachingV2RolloutConfig)
     runtime: RuntimeConfig = Field(default_factory=RuntimeConfig)
     customers: CustomerRegistry = Field(default_factory=CustomerRegistry)
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"

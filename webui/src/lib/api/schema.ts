@@ -2169,6 +2169,23 @@ export interface components {
                     [key: string]: unknown;
                 };
             };
+            /**
+             * Current Revision Invalidated
+             * @default false
+             */
+            current_revision_invalidated: boolean;
+            /** Invalidations */
+            invalidations?: {
+                [key: string]: unknown;
+            }[];
+            /** Fallback Revision */
+            fallback_revision?: {
+                [key: string]: unknown;
+            } | null;
+            /** Readable Revision */
+            readable_revision?: {
+                [key: string]: unknown;
+            } | null;
         };
         /**
          * CallAssignmentRequest

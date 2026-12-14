@@ -5183,6 +5183,43 @@
             },
             "type": "object",
             "title": "Effective Decisions"
+          },
+          "current_revision_invalidated": {
+            "type": "boolean",
+            "title": "Current Revision Invalidated",
+            "default": false
+          },
+          "invalidations": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Invalidations"
+          },
+          "fallback_revision": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fallback Revision"
+          },
+          "readable_revision": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Readable Revision"
           }
         },
         "type": "object",

@@ -81,14 +81,27 @@ class CallAnalysisPipeline:
         transcript_hook: Callable[[Transcript], None] | None = None,
         shadow_config: Any | None = None,
         shadow_store_dir: str | None = None,
+        coaching_v2_config: Any | None = None,
+        coaching_v2_store_dir: str | None = None,
     ) -> None:
+        from .coaching_rollout import resolve_coaching_v2_config, resolve_coaching_v2_decision
+
+        self._explicit_v2_profile = (profile or "").strip().lower() == "coaching_support_v2"
+        self._coaching_v2_cfg = resolve_coaching_v2_config(coaching_v2_config)
+        self._coaching_v2_decision = resolve_coaching_v2_decision(
+            self._coaching_v2_cfg,
+            profile=profile,
+            explicit_v2_profile=self._explicit_v2_profile,
+        )
+        effective_profile = self._coaching_v2_decision.effective_profile
+
         self.sentiment_model = sentiment_model
         self.intent_backend = intent_backend
         self._explicit_diarization_backend = diarization_backend is not None
         self.diarization_backend = diarization_backend or "heuristic"
         self.hf_token = hf_token
         self.device = device
-        self.profile = profile
+        self.profile = effective_profile
         self.asr_backend = asr_backend
         self.allow_heuristic_superseded = allow_heuristic_superseded
         self.asr_model = asr_model
@@ -103,12 +116,25 @@ class CallAnalysisPipeline:
         self.provider = provider
         self.groq_eu_residency = groq_eu_residency
         self.async_analyzers = async_analyzers
-        resolved_sc = qa_scorecard
+        resolved_sc: str | None
+        if (
+            self._coaching_v2_decision.decision_reason
+            in {
+                "rollout_active_approved",
+                "kill_switch_active",
+            }
+            and self._coaching_v2_decision.effective_qa_scorecard
+        ):
+            resolved_sc = self._coaching_v2_decision.effective_qa_scorecard
+        else:
+            resolved_sc = qa_scorecard
+        if not resolved_sc:
+            resolved_sc = self._coaching_v2_decision.effective_qa_scorecard
         if not resolved_sc:
             try:
                 from .profiles import PROFILE_SPECS
 
-                spec = PROFILE_SPECS.get((profile or "").strip().lower(), {}) or {}
+                spec = PROFILE_SPECS.get((effective_profile or "").strip().lower(), {}) or {}
                 resolved_sc = str(spec.get("qa_scorecard") or "standard_support_v1")
             except Exception:
                 resolved_sc = "standard_support_v1"
@@ -118,12 +144,14 @@ class CallAnalysisPipeline:
         self.transcript_hook = transcript_hook
         self.shadow_config = shadow_config
         self.shadow_store_dir = shadow_store_dir
+        self.coaching_v2_store_dir = coaching_v2_store_dir
+        self._coaching_v2_shadow_disabled = False
 
         # Task 3.2.3: profile-driven LLM defaults (callcenter enables by default)
         try:
             from .profiles import resolve_profile
 
-            _, spec = resolve_profile(profile=profile)
+            _, spec = resolve_profile(profile=effective_profile)
             llm_spec = (spec or {}).get("llm", {}) or {}
             if not self.use_mistral_llm and not self.deep_analysis:
                 self.use_mistral_llm = bool(llm_spec.get("enabled", False))
@@ -544,6 +572,30 @@ class CallAnalysisPipeline:
             except Exception as exc:
                 logger.warning("P6 shadow comparison skipped cleanly due to error: %s", exc)
 
+        if (
+            has_speech
+            and self._coaching_v2_decision.run_shadow
+            and not self._coaching_v2_shadow_disabled
+        ):
+            try:
+                from .coaching_rollout import (
+                    CoachingShadowDiffStore,
+                    run_coaching_v2_shadow_comparison,
+                )
+
+                cv2_store = CoachingShadowDiffStore(
+                    store_dir=self.coaching_v2_store_dir or self._coaching_v2_cfg.store_dir or None
+                )
+                run_coaching_v2_shadow_comparison(
+                    segments=transcript.segments,
+                    primary_report=report,
+                    decision=self._coaching_v2_decision,
+                    device=self.device,
+                    store=cv2_store,
+                )
+            except Exception as exc:
+                logger.warning("coaching_v2 shadow comparison skipped safely: %s", exc)
+
         return report
 
     def analyze_segments(
@@ -578,13 +630,37 @@ class CallAnalysisPipeline:
             status.phase("pipeline", "fas4_enrichment", "Fas 4-enrichment")
             llm_result = self._run_fas4_enrichment(typed_segments, results)
         status.phase("pipeline", "complete", "Analys klar", processing_time_s=proc_time)
-        return self._build_report(
+        report = self._build_report(
             segments=typed_segments,
             results=results,
             llm_result=llm_result,
             proc_time=proc_time,
             diarization=None,
         )
+        if (
+            typed_segments
+            and self._coaching_v2_decision.run_shadow
+            and not self._coaching_v2_shadow_disabled
+        ):
+            try:
+                from .coaching_rollout import (
+                    CoachingShadowDiffStore,
+                    run_coaching_v2_shadow_comparison,
+                )
+
+                cv2_store = CoachingShadowDiffStore(
+                    store_dir=self.coaching_v2_store_dir or self._coaching_v2_cfg.store_dir or None
+                )
+                run_coaching_v2_shadow_comparison(
+                    segments=typed_segments,
+                    primary_report=report,
+                    decision=self._coaching_v2_decision,
+                    device=self.device,
+                    store=cv2_store,
+                )
+            except Exception as exc:
+                logger.warning("coaching_v2 shadow comparison skipped safely: %s", exc)
+        return report
 
     def analyze_segments_partial(
         self,

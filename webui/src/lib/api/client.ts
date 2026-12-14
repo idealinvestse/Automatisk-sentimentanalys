@@ -1562,6 +1562,10 @@ export interface CallAssessmentPayload {
   stale_reviews: Array<Record<string, unknown>>;
   has_stale_reviews: boolean;
   effective_decisions: Record<string, Record<string, unknown>>;
+  current_revision_invalidated?: boolean;
+  invalidations?: Array<Record<string, unknown>>;
+  fallback_revision?: Record<string, unknown> | null;
+  readable_revision?: Record<string, unknown> | null;
 }
 
 export interface CoachingPlanExampleRef {

@@ -237,6 +237,16 @@ def config_to_env(cfg: UserConfig) -> dict[str, str]:
     env["LOG_LEVEL"] = cfg.log_level
     if cfg.llm.enabled:
         env["SENTIMENT_LLM_ENABLED"] = "1"
+    cv2 = getattr(cfg, "coaching_v2", None)
+    if cv2 is not None:
+        if cv2.mode != "off":
+            env["SENTIMENT_COACHING_V2_MODE"] = cv2.mode
+        if cv2.approved_profiles:
+            env["SENTIMENT_COACHING_V2_APPROVED_PROFILES"] = ",".join(cv2.approved_profiles)
+        if cv2.decision_record_ref.strip():
+            env["SENTIMENT_COACHING_V2_DECISION_REF"] = cv2.decision_record_ref.strip()
+        if cv2.store_dir.strip():
+            env["SENTIMENT_COACHING_V2_SHADOW_DIR"] = cv2.store_dir.strip()
 
     api_rt = cfg.runtime.api
     if api_rt.api_key:

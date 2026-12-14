@@ -80,6 +80,27 @@ class CoachReviewEvent(BaseModel):
         return cleaned
 
 
+class AssessmentInvalidationEvent(BaseModel):
+    """Append-only invalidation marker for rolled-back or withdrawn assessments (PR 10)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    invalidation_id: str
+    assessment_id: str
+    call_id: str
+    reason: str
+    invalidated_by: str
+    invalidated_at: str
+
+    @field_validator("invalidation_id", "assessment_id", "call_id", "reason", "invalidated_by")
+    @classmethod
+    def _non_empty_inv(cls, v: str) -> str:
+        cleaned = (v or "").strip()
+        if not cleaned:
+            raise ValueError("Invalidation field must not be empty")
+        return cleaned
+
+
 def _extract_criteria_decisions(qa_result: dict[str, Any]) -> dict[str, str]:
     decisions: dict[str, str] = {}
     for item in qa_result.get("criteria_results") or []:
@@ -226,8 +247,9 @@ def create_coach_review_event(
 def resolve_assessment_state(
     revisions_raw: Sequence[dict[str, Any] | AssessmentRevision],
     reviews_raw: Sequence[dict[str, Any] | CoachReviewEvent],
+    invalidations_raw: Sequence[dict[str, Any] | AssessmentInvalidationEvent] = (),
 ) -> dict[str, Any]:
-    """Resolve current revision, active overlays only, stale prior reviews, and effective decisions."""
+    """Resolve current revision, active overlays, stale prior reviews, and invalidations."""
     revisions = [
         rev if isinstance(rev, AssessmentRevision) else AssessmentRevision.model_validate(rev)
         for rev in revisions_raw
@@ -238,6 +260,13 @@ def resolve_assessment_state(
         ev if isinstance(ev, CoachReviewEvent) else CoachReviewEvent.model_validate(ev)
         for ev in reviews_raw
     ]
+    invalidations = [
+        inv
+        if isinstance(inv, AssessmentInvalidationEvent)
+        else AssessmentInvalidationEvent.model_validate(inv)
+        for inv in invalidations_raw
+    ]
+    invalidated_ids = {inv.assessment_id for inv in invalidations}
 
     if not revisions:
         return {
@@ -247,9 +276,23 @@ def resolve_assessment_state(
             "stale_reviews": [r.model_dump(mode="json") for r in reviews],
             "has_stale_reviews": bool(reviews),
             "effective_decisions": {},
+            "invalidated_assessment_ids": sorted(invalidated_ids),
+            "invalidations": [inv.model_dump(mode="json") for inv in invalidations],
+            "current_revision_invalidated": False,
+            "fallback_revision": None,
+            "readable_revision": None,
         }
 
     current = revisions[-1]
+    current_invalidated = current.assessment_id in invalidated_ids
+    fallback_rev = None
+    if current_invalidated:
+        for prior in reversed(revisions[:-1]):
+            if prior.assessment_id not in invalidated_ids:
+                fallback_rev = prior
+                break
+    readable = fallback_rev if (current_invalidated and fallback_rev is not None) else current
+
     active: list[CoachReviewEvent] = []
     stale: list[CoachReviewEvent] = []
     for ev in reviews:
@@ -309,10 +352,16 @@ def resolve_assessment_state(
         "stale_reviews": [r.model_dump(mode="json") for r in stale],
         "has_stale_reviews": bool(stale),
         "effective_decisions": effective,
+        "invalidated_assessment_ids": sorted(invalidated_ids),
+        "invalidations": [inv.model_dump(mode="json") for inv in invalidations],
+        "current_revision_invalidated": current_invalidated,
+        "fallback_revision": fallback_rev.model_dump(mode="json") if fallback_rev else None,
+        "readable_revision": readable.model_dump(mode="json"),
     }
 
 
 __all__ = [
+    "AssessmentInvalidationEvent",
     "AssessmentRevision",
     "CoachReviewEvent",
     "build_assessment_revision",

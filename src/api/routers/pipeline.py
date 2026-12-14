@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 
 from ...alerting import AlertEngine
 from ...caching import AggregateCache, precompute_server_agent_history
+from ...coaching_rollout import resolve_coaching_v2_config, resolve_coaching_v2_decision
 from ...core.call_identity import normalize_call_type, parse_aware_timestamp_utc, validate_agent_id
 from ...core.serialization import utc_now_iso
 from ...customers import CustomerContext
@@ -285,6 +286,13 @@ async def create_analysis_job(
     )
     payload["call_id"] = resolved_call_id
     computed_report: dict[str, dict[str, Any] | None] = {"value": None}
+    submitted_v2_cfg = resolve_coaching_v2_config()
+    submitted_v2_decision = resolve_coaching_v2_decision(
+        submitted_v2_cfg,
+        profile=policy.analyzer_profile,
+        explicit_v2_profile=(policy.analyzer_profile or "").strip().lower()
+        == "coaching_support_v2",
+    )
 
     def _runner(job_payload: dict[str, Any]) -> dict[str, Any]:
         llm_allowed = policy.llm_enabled is not False
@@ -317,6 +325,35 @@ async def create_analysis_job(
     def _commit(result_dict: dict[str, Any]) -> dict[str, Any]:
         # AUD-07/08: invoked atomically inside AnalysisJobManager._run under
         # manager._lock ONLY when not cancelled and not deleted.
+        current_v2_cfg = resolve_coaching_v2_config()
+        current_v2_decision = resolve_coaching_v2_decision(
+            current_v2_cfg,
+            profile=policy.analyzer_profile,
+            explicit_v2_profile=(policy.analyzer_profile or "").strip().lower()
+            == "coaching_support_v2",
+        )
+        rep_results = (
+            computed_report["value"].get("results")
+            if isinstance(computed_report["value"], dict)
+            else None
+        )
+        qa_obj = rep_results.get("qa") if isinstance(rep_results, dict) else None
+        ran_with_v2 = submitted_v2_decision.v2_active or (
+            isinstance(qa_obj, dict)
+            and qa_obj.get("assessment_method_version") == "qa_coaching_support_v2"
+        )
+        disabled_mid_job = ran_with_v2 and not current_v2_decision.v2_active
+        if disabled_mid_job:
+            rollback_info = {
+                "invalidated": True,
+                "reason": "coaching_v2_disabled_mid_job",
+                "invalidated_by": "system_rollout_guard",
+            }
+            if isinstance(rep_results, dict):
+                rep_results["coaching_v2_rollback"] = dict(rollback_info)
+            if isinstance(result_dict.get("results"), dict):
+                result_dict["results"]["coaching_v2_rollback"] = dict(rollback_info)
+
         stored = persist_call_artifact(
             store,
             status="completed",
@@ -338,6 +375,15 @@ async def create_analysis_job(
             call_type=req.call_type,
             cache=cache,
         )
+        if disabled_mid_job:
+            store.invalidate_assessments(
+                reason="coaching_v2_disabled_mid_job",
+                invalidated_by="system_rollout_guard",
+                target_call_ids=[resolved_call_id],
+            )
+            refreshed = store.get(resolved_call_id)
+            if refreshed is not None:
+                stored = refreshed
         return {
             **result_dict,
             "call_id": stored.get("id"),
