@@ -715,6 +715,45 @@ class SQLiteCoachingStore:
 
         return self._run_tx(_op)
 
+    def mark_agent_plans_stale(
+        self, agent_ids: Sequence[str], *, reason: str = "agent_reassigned"
+    ) -> list[str]:
+        """Mark every plan for the given agents stale (Fas 04 / COACH-07).
+
+        Called when a call's agent assignment changes: before/after
+        comparisons for BOTH the previous and the new agent are invalidated
+        until a coach re-baselines, so neither person's progress can silently
+        inherit the other's calls.
+        """
+        targets = {str(a) for a in agent_ids if str(a)}
+        if not targets:
+            return []
+
+        def _op(cur: sqlite3.Cursor) -> list[str]:
+            now = _utc_now()
+            affected: list[str] = []
+            rows = cur.execute(
+                "SELECT plan_id, agent_id, stale_reasons_json FROM coaching_plans"
+            ).fetchall()
+            for row in rows:
+                if str(row["agent_id"]) not in targets:
+                    continue
+                reasons = json.loads(str(row["stale_reasons_json"]) or "[]")
+                if reason not in reasons:
+                    reasons.append(reason)
+                cur.execute(
+                    """
+                    UPDATE coaching_plans
+                    SET comparison_stale = 1, stale_reasons_json = ?, updated_at = ?
+                    WHERE plan_id = ?
+                    """,
+                    (json.dumps(reasons, ensure_ascii=False), now, str(row["plan_id"])),
+                )
+                affected.append(str(row["plan_id"]))
+            return affected
+
+        return self._run_tx(_op)
+
     def save_progress_snapshot(self, plan_id: str, progress: dict[str, Any]) -> None:
         """Persist latest computed comparison summary (call IDs & metrics only; zero quotes)."""
 

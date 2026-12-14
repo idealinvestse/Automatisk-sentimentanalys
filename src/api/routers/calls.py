@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -10,8 +11,11 @@ from pydantic import BaseModel, Field
 from ...core.call_identity import collect_record_agent_ids
 from ..call_persistence import get_call_store, invalidate_agent_caches
 from ..call_store import CallStore, RevisionConflictError, new_call_id
+from ..operator_actor import resolve_operator_actor
 from ..schemas import CallAssignmentRequest
 from .coaching import get_coaching_store
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/calls", tags=["Calls"])
 
@@ -137,6 +141,8 @@ async def update_call_assignment(
 ) -> dict[str, Any]:
     """Server-controlled operator assignment update with optimistic revision locking."""
     store = _store(request)
+    before_doc = store.get(call_id)
+    before_agents = collect_record_agent_ids(before_doc) if before_doc else set()
     try:
         result = store.update_assignment(
             call_id,
@@ -152,7 +158,7 @@ async def update_call_assignment(
             update_occurred_at="occurred_at" in body.model_fields_set,
             call_type=body.call_type,
             update_call_type="call_type" in body.model_fields_set,
-            assigned_by=body.assigned_by,
+            assigned_by=resolve_operator_actor(body.assigned_by)[0],
             expected_revision=body.expected_revision,
         )
     except RevisionConflictError as exc:
@@ -164,6 +170,16 @@ async def update_call_assignment(
         raise HTTPException(status_code=404, detail="Call not found")
     updated_doc, affected_agents = result
     invalidate_agent_caches(getattr(request.app.state, "cache", None), affected_agents)
+    # Fas 04 / COACH-07: an actual agent change invalidates before/after
+    # comparisons for BOTH the previous and the new agent.
+    after_agents = collect_record_agent_ids(updated_doc)
+    if before_agents != after_agents:
+        try:
+            get_coaching_store(request).mark_agent_plans_stale(
+                sorted(before_agents | after_agents), reason="agent_reassigned"
+            )
+        except Exception:  # pragma: no cover - never fail the assignment itself
+            logger.warning("mark_agent_plans_stale failed after reassignment", exc_info=True)
     return updated_doc
 
 
@@ -175,10 +191,14 @@ async def delete_call(call_id: str, request: Request) -> dict[str, Any]:
     if existing is None:
         raise HTTPException(status_code=404, detail="Call not found")
     affected = collect_record_agent_ids(existing)
+    # Fas 04 / COACH-08: durable tombstone FIRST. If the process dies between
+    # writes, the call stays invisible (assessment 404, plan progress
+    # excludes it) and a delete retry finishes the cascade idempotently —
+    # deleted examples/targets can never resurrect from a later snapshot.
+    get_coaching_store(request).purge_call_references(call_id)
     manager = getattr(request.app.state, "analysis_jobs", None)
     if manager is not None:
         manager.delete_by_call_id(call_id)
     store.delete(call_id)
-    get_coaching_store(request).purge_call_references(call_id)
     invalidate_agent_caches(getattr(request.app.state, "cache", None), affected)
     return {"id": call_id, "deleted": True}

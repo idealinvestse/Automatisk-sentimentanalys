@@ -509,3 +509,154 @@ def test_pr09_demonstrable_progress_exclusions_chronology_and_delete_cascade(
     after_resume = client.get(f"/coaching/plans/{pid}/progress").json()["progress"]
     assert "before_0" not in after_resume["before_call_ids"]
     assert client.get("/calls/before_0").status_code == 404
+
+
+def _fas04_client(
+    tmp_path, monkeypatch, *, operator_id: str = ""
+) -> tuple[TestClient, dict[str, str]]:
+    monkeypatch.setenv("API_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("SENTIMENT_API_KEY", "secret-key")
+    if operator_id:
+        monkeypatch.setenv("SENTIMENT_OPERATOR_ID", operator_id)
+    else:
+        monkeypatch.delenv("SENTIMENT_OPERATOR_ID", raising=False)
+    get_api_settings.cache_clear()
+    return TestClient(create_app()), {"X-API-Key": "secret-key"}
+
+
+def test_fas04_server_actor_overrides_declared_reviewer(tmp_path, monkeypatch) -> None:
+    """COACH-03: body reviewer_id cannot impersonate the configured operator."""
+    client, headers = _fas04_client(tmp_path, monkeypatch, operator_id="coach_anna")
+    cstore: CallStore = client.app.state.call_store  # type: ignore[union-attr]
+    saved = _seed_call(cstore, "call_actor_1", owner=True, timeframe=False)
+    asm_id = saved["assessment_revisions"][0]["assessment_id"]
+    res = client.post(
+        f"/assessments/{asm_id}/reviews",
+        json={
+            "expected_revision": 1,
+            "target_type": "criterion",
+            "target_id": "ownership",
+            "action": "modify",
+            "new_decision": "not_evaluable",
+            "reason": "Bristande underlag.",
+            "reviewer_id": "mallory",
+        },
+        headers={**headers, "Idempotency-Key": "actor-override-1"},
+    )
+    assert res.status_code == 200, res.text
+    review = res.json()["review"]
+    assert review["reviewer_id"] == "coach_anna"
+    assert review["actor_source"] == "server_configured"
+
+
+def test_fas04_self_review_and_self_plan_blocked(tmp_path, monkeypatch) -> None:
+    """COACH-03: the assessed agent cannot review self or create own plan."""
+    client, headers = _fas04_client(tmp_path, monkeypatch, operator_id="agent_sara")
+    cstore: CallStore = client.app.state.call_store  # type: ignore[union-attr]
+    saved = _seed_call(cstore, "call_self_1", owner=True, timeframe=False)
+    asm_id = saved["assessment_revisions"][0]["assessment_id"]
+    res = client.post(
+        f"/assessments/{asm_id}/reviews",
+        json={
+            "expected_revision": 1,
+            "target_type": "overall",
+            "target_id": "overall",
+            "action": "accept",
+            "new_decision": "passed",
+            "reason": "Egen bedömning.",
+            "reviewer_id": "agent_sara",
+        },
+        headers={**headers, "Idempotency-Key": "self-review-1"},
+    )
+    assert res.status_code == 422
+
+    plan_res = client.post(
+        "/coaching/plans",
+        json={
+            "agent_id": "agent_sara",
+            "behavior": "pending_owner_and_timeframe",
+            "baseline_start": "2026-03-01T00:00:00Z",
+            "baseline_end": "2026-03-10T00:00:00Z",
+            "target_rate": 0.9,
+            "exercise": "Övning",
+            "follow_up_date": "2026-03-25T00:00:00Z",
+            "created_by": "agent_sara",
+        },
+        headers={**headers, "Idempotency-Key": "self-plan-1"},
+    )
+    assert plan_res.status_code == 422
+
+
+def test_fas04_reassignment_marks_both_agents_plans_stale(tmp_path, monkeypatch) -> None:
+    """COACH-07: changing agent invalidates comparisons for both agents."""
+    client, headers = _fas04_client(tmp_path, monkeypatch, operator_id="coach_anna")
+    cstore: CallStore = client.app.state.call_store  # type: ignore[union-attr]
+    saved = _seed_call(cstore, "call_reassign_1", owner=True, timeframe=True)
+    coach_store: SQLiteCoachingStore = client.app.state.coaching_store  # type: ignore[union-attr]
+
+    def _mk_plan(agent: str, key: str) -> str:
+        res = client.post(
+            "/coaching/plans",
+            json={
+                "agent_id": agent,
+                "behavior": "pending_owner_and_timeframe",
+                "baseline_start": "2026-03-01T00:00:00Z",
+                "baseline_end": "2026-03-10T00:00:00Z",
+                "target_rate": 0.9,
+                "exercise": "Övning",
+                "follow_up_date": "2026-03-25T00:00:00Z",
+                "created_by": "coach_anna",
+            },
+            headers={**headers, "Idempotency-Key": key},
+        )
+        assert res.status_code == 200, res.text
+        return res.json()["plan"]["plan_id"]
+
+    plan_old = _mk_plan("agent_sara", "reassign-plan-old")
+    plan_new = _mk_plan("agent_olle", "reassign-plan-new")
+    current_rev = int((cstore.get(saved["id"]) or {})["revision"])
+    patched = client.patch(
+        f"/calls/{saved['id']}/assignment",
+        json={
+            "agent_id": "agent_olle",
+            "assignment_status": "verified",
+            "assignment_source": "operator_manual",
+            "expected_revision": current_rev,
+        },
+        headers=headers,
+    )
+    assert patched.status_code == 200, patched.text
+    for pid in (plan_old, plan_new):
+        plan = coach_store.get_plan(pid)
+        assert plan is not None
+        assert plan["comparison_stale"] is True
+        assert "agent_reassigned" in plan["stale_reasons"]
+
+
+def test_fas04_delete_tombstone_survives_crash_between_writes(tmp_path, monkeypatch) -> None:
+    """COACH-08: tombstone written first keeps call invisible after crash."""
+    client, headers = _fas04_client(tmp_path, monkeypatch, operator_id="coach_anna")
+    cstore: CallStore = client.app.state.call_store  # type: ignore[union-attr]
+    saved = _seed_call(cstore, "call_crash_1", owner=True, timeframe=True)
+    call_id = saved["id"]
+
+    real_delete = cstore.delete
+
+    def _crashing_delete(cid: str) -> bool:
+        raise OSError("simulated crash between writes")
+
+    monkeypatch.setattr(cstore, "delete", _crashing_delete)
+    with pytest.raises(OSError, match="simulated crash"):
+        client.delete(f"/calls/{call_id}", headers=headers)
+    monkeypatch.setattr(cstore, "delete", real_delete)
+
+    coach_store: SQLiteCoachingStore = client.app.state.coaching_store  # type: ignore[union-attr]
+    assert call_id in coach_store.list_deleted_call_ids()
+    # Call file still exists (crash), but assessment stays invisible.
+    assert cstore.get(call_id) is not None
+    assert client.get(f"/calls/{call_id}/assessment", headers=headers).status_code == 404
+
+    # Retry finishes the cascade idempotently.
+    retried = client.delete(f"/calls/{call_id}", headers=headers)
+    assert retried.status_code == 200
+    assert cstore.get(call_id) is None

@@ -22,6 +22,7 @@ from ...core.coaching_store import (
 )
 from ..call_persistence import get_call_store
 from ..call_store import CallStore, RevisionConflictError
+from ..operator_actor import resolve_operator_actor
 
 logger = logging.getLogger(__name__)
 
@@ -151,6 +152,10 @@ def _find_call_by_assessment_id(store: CallStore, assessment_id: str) -> dict[st
 @router.get("/calls/{call_id}/assessment", response_model=CallAssessmentResponse)
 async def get_call_assessment(call_id: str, request: Request) -> CallAssessmentResponse:
     """Return versioned QA assessment, evidence anchors, and review overlay state."""
+    # Fas 04 / COACH-08: a tombstoned call stays invisible even if the
+    # crash-interrupted delete sequence has not removed the call file yet.
+    if call_id in get_coaching_store(request).list_deleted_call_ids():
+        raise HTTPException(status_code=404, detail="Call not found")
     store = get_call_store(request)
     doc = store.get(call_id)
     if doc is None:
@@ -202,8 +207,16 @@ async def create_assessment_review(
 ) -> AssessmentReviewResponse:
     """Accept, modify, or reject an assessment decision with idempotency & revision check."""
     idem_key = _require_idempotency_key(idempotency_key)
+    # Fas 04 / COACH-03: actor is server-derived when SENTIMENT_OPERATOR_ID
+    # is configured; the body value can never impersonate the operator.
+    actor_id, actor_source = resolve_operator_actor(body.reviewer_id)
+    body = body.model_copy(update={"reviewer_id": actor_id})
     scope = f"assessment_review:{assessment_id}"
-    req_payload = {"assessment_id": assessment_id, **body.model_dump(mode="json")}
+    req_payload = {
+        "assessment_id": assessment_id,
+        **body.model_dump(mode="json"),
+        "actor_source": actor_source,
+    }
 
     coaching_store = get_coaching_store(request)
     try:
@@ -221,6 +234,9 @@ async def create_assessment_review(
         raise HTTPException(status_code=404, detail="Assessment not found")
 
     call_id = str(doc["id"])
+    # Self-review block: the assessed agent can never review own assessment.
+    if actor_id == str(doc.get("agent_id") or "") and actor_id:
+        raise HTTPException(status_code=422, detail="An agent cannot review their own assessment")
     revs = list(doc.get("assessment_revisions") or [])
     if revs:
         latest = AssessmentRevision.model_validate(revs[-1])
@@ -240,8 +256,9 @@ async def create_assessment_review(
             action=body.action,
             new_decision=body.new_decision,
             reason=body.reason,
-            reviewer_id=body.reviewer_id,
+            reviewer_id=actor_id,
             evidence_refs=body.evidence_refs,
+            actor_source=actor_source,
         )
     except RevisionConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -288,6 +305,12 @@ async def create_coaching_plan(
 ) -> CoachingPlanResponse:
     """Create a coaching development plan with explicit selection rules and chronology."""
     idem_key = _require_idempotency_key(idempotency_key)
+    actor_id, _src = resolve_operator_actor(body.created_by)  # Fas 04 / COACH-03
+    if actor_id == body.agent_id:
+        raise HTTPException(
+            status_code=422, detail="An agent cannot create their own coaching plan"
+        )
+    body = body.model_copy(update={"created_by": actor_id})
     store = get_coaching_store(request)
     try:
         plan, replayed = store.create_plan(
@@ -309,7 +332,14 @@ async def create_coaching_session(
 ) -> CoachingPlanResponse:
     """Record a coaching session and lock baseline_snapshot on the first session."""
     idem_key = _require_idempotency_key(idempotency_key)
+    actor_id, _src = resolve_operator_actor(body.coach_id)  # Fas 04 / COACH-03
+    body = body.model_copy(update={"coach_id": actor_id})
     coaching_store = get_coaching_store(request)
+    _existing_plan = coaching_store.get_plan(plan_id)
+    if _existing_plan is not None and actor_id == str(_existing_plan.get("agent_id") or ""):
+        raise HTTPException(
+            status_code=422, detail="An agent cannot record a coaching session for themselves"
+        )
     call_store = get_call_store(request)
     try:
         res = coaching_store.record_session(
@@ -362,7 +392,14 @@ async def review_coaching_plan(
 ) -> CoachingPlanResponse:
     """Record a follow-up plan review decision (`continue` | `modify` | `close`)."""
     idem_key = _require_idempotency_key(idempotency_key)
+    actor_id, _src = resolve_operator_actor(body.reviewer_id)  # Fas 04 / COACH-03
+    body = body.model_copy(update={"reviewer_id": actor_id})
     coaching_store = get_coaching_store(request)
+    _existing_plan = coaching_store.get_plan(plan_id)
+    if _existing_plan is not None and actor_id == str(_existing_plan.get("agent_id") or ""):
+        raise HTTPException(
+            status_code=422, detail="An agent cannot review their own coaching plan"
+        )
     try:
         res = coaching_store.record_plan_review(
             plan_id,

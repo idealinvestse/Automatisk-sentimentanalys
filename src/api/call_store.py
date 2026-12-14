@@ -533,6 +533,7 @@ class CallStore:
         reason: str,
         reviewer_id: str,
         evidence_refs: Sequence[dict[str, Any]] | None = None,
+        actor_source: str = "client_declared",
     ) -> dict[str, Any] | None:
         """Append a coach review overlay anchored to the current immutable AssessmentRevision."""
         path = self._path(call_id)
@@ -564,6 +565,7 @@ class CallStore:
                 new_decision=new_decision,
                 reason=reason,
                 reviewer_id=reviewer_id,
+                actor_source=actor_source,  # type: ignore[arg-type]
                 evidence_refs=evidence_refs,
             )
             reviews = [*list(existing.get("coach_reviews") or []), event.model_dump(mode="json")]

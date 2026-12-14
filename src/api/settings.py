@@ -27,6 +27,9 @@ class APISettings:
     require_media_root: bool
     max_upload_size_mb: int
     upload_retention_days: int
+    # Server-configured operator identity for coaching actor stamping
+    # (SENTIMENT_OPERATOR_ID). Empty = client-declared actor (legacy).
+    operator_id: str = ""
 
     @property
     def auth_enabled(self) -> bool:
@@ -119,4 +122,5 @@ def get_api_settings() -> APISettings:
         max_upload_size_mb=max_upload,
         upload_retention_days=retention,
         require_media_root=_env_bool("API_REQUIRE_MEDIA_ROOT"),
+        operator_id=(os.getenv("SENTIMENT_OPERATOR_ID") or "").strip(),
     )

@@ -68,6 +68,9 @@ class CoachReviewEvent(BaseModel):
     new_decision: str
     reason: str
     reviewer_id: str
+    # Fas 04 / COACH-03: how reviewer_id was established. Historical events
+    # without the field are client-declared by definition.
+    actor_source: Literal["server_configured", "client_declared"] = "client_declared"
     reviewed_at: str
     evidence_refs: list[dict[str, Any]] = Field(default_factory=list)
 
@@ -214,6 +217,7 @@ def create_coach_review_event(
     reason: str,
     reviewer_id: str,
     evidence_refs: Sequence[dict[str, Any]] | None = None,
+    actor_source: Literal["server_configured", "client_declared"] = "client_declared",
 ) -> CoachReviewEvent:
     """Create a validated CoachReviewEvent referencing an immutable AssessmentRevision."""
     if target_type == "criterion":
@@ -239,6 +243,7 @@ def create_coach_review_event(
         new_decision=new_decision,
         reason=reason,
         reviewer_id=reviewer_id,
+        actor_source=actor_source,
         reviewed_at=datetime.now(UTC).isoformat(),
         evidence_refs=[copy.deepcopy(r) for r in (evidence_refs or []) if isinstance(r, dict)],
     )
