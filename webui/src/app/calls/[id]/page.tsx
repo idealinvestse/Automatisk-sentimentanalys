@@ -4,6 +4,7 @@ import Link from "next/link";
 import { notFound, useParams } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowLeft, CheckCircle2, XCircle, Quote, FileSearch } from "lucide-react";
+import * as React from "react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -37,19 +38,20 @@ import {
   UnavailableAnalyzersCard,
 } from "@/components/analyzer-cards";
 import { useDemoReports } from "@/hooks/use-demo-reports";
-import { apiClient, type PipelineReport } from "@/lib/api/client";
-import { buildCallDetail, type RealCall } from "@/lib/real-data";
+import { apiClient, ApiError } from "@/lib/api/client";
+import { buildCallDetail } from "@/lib/real-data";
+import { hydrateServerCall, useCallsStore, type ServerCallDoc } from "@/lib/store/calls";
+import { Input } from "@/components/ui/input";
+import { Checkbox } from "@/components/ui/checkbox";
+import { notifyApiError, notifySuccess } from "@/lib/notify";
 
 export default function CallDetailPage() {
   const params = useParams<{ id: string }>();
   const { reports, isLoading, isError } = useDemoReports();
+  const applyServerCallUpdate = useCallsStore((state) => state.applyServerCallUpdate);
   const persistedCall = useQuery({
     queryKey: ["call", params.id],
-    queryFn: () =>
-      apiClient.getCall<{
-        transcript?: RealCall["transcript"];
-        report?: PipelineReport;
-      }>(params.id),
+    queryFn: () => apiClient.getCall<ServerCallDoc>(params.id),
     retry: false,
     staleTime: 60_000,
     // Canonical demo IDs resolve from the already-loaded reports; do not
@@ -57,25 +59,89 @@ export default function CallDetailPage() {
     enabled: !params.id.startsWith("CALL-"),
   });
 
-  const remoteCall =
-    persistedCall.data?.transcript && persistedCall.data.report
-      ? { transcript: persistedCall.data.transcript, report: persistedCall.data.report }
-      : null;
+  const remoteCall = persistedCall.data ? hydrateServerCall(persistedCall.data) : null;
   const realCall = remoteCall ?? reports.find((r) => r.transcript.id === params.id);
+
+  const [draftAgentId, setDraftAgentId] = React.useState<string | null>(null);
+  const [draftVerified, setDraftVerified] = React.useState<boolean | null>(null);
+  const [assignOccurredAt, setAssignOccurredAt] = React.useState("");
+  const [draftCallType, setDraftCallType] = React.useState<string | null>(null);
+  const [savingAssignment, setSavingAssignment] = React.useState(false);
+
+  const serverAgentId = realCall?.transcript.meta.agent_id ?? "";
+  const serverVerified =
+    (realCall?.transcript.meta.assignment_status ?? realCall?.report.assignment_status) !==
+    "unverified";
+  const serverCallType = realCall?.transcript.meta.call_type ?? realCall?.report.call_type ?? "";
+
+  const assignAgentId = draftAgentId ?? serverAgentId;
+  const assignVerified = draftVerified ?? serverVerified;
+  const assignCallType = draftCallType ?? serverCallType;
 
   if (!isLoading && !persistedCall.isLoading && !realCall && !isError) {
     notFound();
   }
 
   const detail = realCall ? buildCallDetail(realCall) : null;
+  const displayAgent = realCall
+    ? realCall.transcript.meta.agent_id ??
+      (realCall.transcript.meta.agent && realCall.transcript.meta.agent !== "Okänd"
+        ? realCall.transcript.meta.agent
+        : "Ej tilldelad")
+    : "";
+  const assignmentStatus = realCall
+    ? realCall.transcript.meta.assignment_status ?? realCall.report.assignment_status ?? "unknown"
+    : "unknown";
   const callRow = realCall
     ? {
         title: realCall.transcript.title,
-        agent: realCall.transcript.meta.agent,
+        agent: displayAgent,
         durationS: realCall.transcript.meta.duration_s,
-        category: realCall.transcript.meta.category,
+        category: realCall.transcript.meta.call_type ?? realCall.transcript.meta.category,
+        occurredAt: realCall.transcript.meta.occurred_at ?? realCall.report.occurred_at ?? null,
+        revision: realCall.transcript.meta.revision ?? realCall.report.revision ?? null,
       }
     : null;
+
+  async function handleSaveAssignment(e: React.FormEvent) {
+    e.preventDefault();
+    if (!realCall || params.id.startsWith("CALL-")) return;
+    setSavingAssignment(true);
+    try {
+      const cleanedAgent = assignAgentId.trim();
+      let occIso: string | undefined;
+      if (assignOccurredAt.trim()) {
+        const parsed = new Date(assignOccurredAt.trim());
+        if (Number.isNaN(parsed.getTime())) {
+          throw new ApiError("Ogiltig samtalstidpunkt.");
+        }
+        occIso = parsed.toISOString();
+      }
+      const updated = await apiClient.updateCallAssignment<ServerCallDoc>(realCall.transcript.id, {
+        agent_id: cleanedAgent || null,
+        assignment_status: cleanedAgent ? (assignVerified ? "verified" : "unverified") : "unknown",
+        assignment_source: cleanedAgent
+          ? assignVerified
+            ? "operator_manual"
+            : "unverified_hint"
+          : "none",
+        ...(occIso ? { occurred_at: occIso } : {}),
+        ...(assignCallType.trim() ? { call_type: assignCallType.trim().toLowerCase() } : {}),
+        ...(callRow?.revision != null ? { expected_revision: callRow.revision } : {}),
+      });
+      applyServerCallUpdate(updated);
+      setDraftAgentId(null);
+      setDraftVerified(null);
+      setDraftCallType(null);
+      setAssignOccurredAt("");
+      await persistedCall.refetch();
+      notifySuccess("Tilldelning sparad på servern");
+    } catch (err) {
+      notifyApiError(err, "Kunde inte uppdatera tilldelning: ");
+    } finally {
+      setSavingAssignment(false);
+    }
+  }
 
   return (
     <div className="flex flex-col gap-6">
@@ -130,6 +196,16 @@ export default function CallDetailPage() {
             <Badge variant="outline" className="capitalize">
               {callRow?.category}
             </Badge>
+            <Badge variant={assignmentStatus === "verified" ? "success" : "secondary"}>
+              {assignmentStatus === "verified"
+                ? `Verifierad: ${callRow?.agent}`
+                : assignmentStatus === "unverified"
+                  ? `Ej verifierad: ${callRow?.agent}`
+                  : "Ej tilldelad (anonym fallgranskning)"}
+            </Badge>
+            {callRow?.occurredAt ? (
+              <Badge variant="outline">Samtalstid: {callRow.occurredAt}</Badge>
+            ) : null}
           </div>
 
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
@@ -196,6 +272,68 @@ export default function CallDetailPage() {
             </div>
 
             <div className="flex flex-col gap-4">
+              {!params.id.startsWith("CALL-") ? (
+                <Card>
+                  <CardHeader>
+                    <CardTitle>Telefonistkoppling</CardTitle>
+                    <CardDescription>
+                      Serverkontrollerad tilldelning och samtalstid (revision {callRow?.revision ?? "-"}).
+                    </CardDescription>
+                  </CardHeader>
+                  <CardContent>
+                    <form onSubmit={handleSaveAssignment} className="flex flex-col gap-3">
+                      <div className="flex flex-col gap-1">
+                        <label htmlFor="call-assign-agent" className="text-xs font-medium text-muted-foreground">
+                          Telefonist-ID
+                        </label>
+                        <Input
+                          id="call-assign-agent"
+                          placeholder="t.ex. Agent-101 (tomt för okänd)"
+                          value={assignAgentId}
+                          onChange={(e) => setDraftAgentId(e.target.value)}
+                          disabled={savingAssignment}
+                        />
+                      </div>
+                      {assignAgentId.trim() ? (
+                        <label className="flex items-center gap-2 text-xs">
+                          <Checkbox
+                            checked={assignVerified}
+                            onCheckedChange={(checked) => setDraftVerified(checked === true)}
+                          />
+                          Verifierad koppling
+                        </label>
+                      ) : null}
+                      <div className="flex flex-col gap-1">
+                        <label htmlFor="call-assign-time" className="text-xs font-medium text-muted-foreground">
+                          Ny samtalstidpunkt (valfritt)
+                        </label>
+                        <Input
+                          id="call-assign-time"
+                          type="datetime-local"
+                          value={assignOccurredAt}
+                          onChange={(e) => setAssignOccurredAt(e.target.value)}
+                          disabled={savingAssignment}
+                        />
+                      </div>
+                      <div className="flex flex-col gap-1">
+                        <label htmlFor="call-assign-type" className="text-xs font-medium text-muted-foreground">
+                          Ärendetyp
+                        </label>
+                        <Input
+                          id="call-assign-type"
+                          placeholder="t.ex. billing, support"
+                          value={assignCallType}
+                          onChange={(e) => setDraftCallType(e.target.value)}
+                          disabled={savingAssignment}
+                        />
+                      </div>
+                      <Button type="submit" size="sm" disabled={savingAssignment}>
+                        {savingAssignment ? "Sparar…" : "Spara tilldelning"}
+                      </Button>
+                    </form>
+                  </CardContent>
+                </Card>
+              ) : null}
               <TrustSurfaceCard trust={detail.trust} />
               <UnavailableAnalyzersCard analyzers={detail.unavailableAnalyzers} />
               {detail.qa && (

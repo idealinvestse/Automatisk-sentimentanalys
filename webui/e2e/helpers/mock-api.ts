@@ -81,11 +81,57 @@ export async function stubDashboardApi(page: Page): Promise<void> {
       body: JSON.stringify({ calls: [], count: 0 }),
     }),
   );
+  await page.route("**/api/backend/calls/*/assignment", (r) =>
+    r.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        id: "e2e-server-call",
+        revision: 2,
+        agent_id: "Agent-Stub",
+        assignment_status: "verified",
+        assignment_source: "operator_manual",
+        occurred_at: "2026-03-01T10:00:00+00:00",
+        call_type: "billing",
+      }),
+    }),
+  );
   await page.route("**/api/backend/calls/**", (r) =>
     r.fulfill({
       status: 404,
       contentType: "application/json",
       body: JSON.stringify({ detail: "Call not found", error_code: "not_found" }),
+    }),
+  );
+  await page.route("**/agents/*/performance*", (r) =>
+    r.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        agent_id: "stub",
+        selection_source: "server_history",
+        verified_history: true,
+        customer_id: null,
+        call_type: null,
+        time_range: { from: null, to: null, interval: "half_open_utc" },
+        call_count: 0,
+        included_count: 0,
+        included_call_ids: [],
+        excluded_count: 0,
+        excluded_by_reason: {},
+        excluded_individual_call_ids: [],
+        averages: {},
+        observations: {},
+        denominators: { calls: 0 },
+        total_compliance_flags: 0,
+        avg_flags_per_call: null,
+        trend_empathy: "insufficient_data",
+        trend_reason: "insufficient_observations",
+        by_call_type: {},
+        method_version: "agent_agg_v3",
+        cached: false,
+        timestamp: new Date().toISOString(),
+      }),
     }),
   );
   await page.route("**/analyze_pipeline*", (r) =>

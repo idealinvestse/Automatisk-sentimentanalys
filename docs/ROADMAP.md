@@ -68,6 +68,7 @@ talarroll enligt [backendgranskningen](BACKEND_REVIEW_2026-12-13.md).
 
 ### Partially / Recently Added
 
+- **Backendgranskning 2026-12-14 (PR 01–05)** — `Cache v2` (`K09`), ordturer & noll reservpoäng (`K04`–`K08`, `K15`), sekvensberoende avslut/lösning & negationssäker QA (`K01`–`K03`, `K12`–`K13`, `K16`), verifierade LLM-belägg & strikt `CoachingRecommendationV2` (`K11`, `K14`/`K17` backend) samt serverkontrollerad telefonistkoppling & kronologisk historik via `GET /agents/{agent_id}/performance` + `PATCH /calls/{call_id}/assignment` (`K10`, `K18`).
 - **Våg 2 (2026-09-12)** — QA delar client-resolver med holistic; LM Studio-UI bara vid DIRECT_API; Testlabb visar serversegment efter PII.
 - **LM Studio lokal LLM-integration (2026-09)** — `lmstudio` provider för Qwen 3.5 9B The Defiant (Q4_K_S) vid 70k total kontext; delad klientfactory för holistisk/QA/judge/insights; strukturerad utdata + evidensvalidering; beständiga bakgrundsjobb (`/analysis/jobs`); WebUI-panel + CLI `--provider lmstudio`; CPU-ASR-alternativ. Reasoning-off kan inte garanteras via OpenAI-kompatibelt API (se `docs/LM_STUDIO_LOCAL.md`). Ej pilot-godkänd.
 - **ASR dual-engine hardening (2026-07)** — router, cloud opt-in, decode hardening, persistent jobs, metrics; see `CHANGELOG.md`.

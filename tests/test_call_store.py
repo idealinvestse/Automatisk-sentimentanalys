@@ -412,3 +412,73 @@ def test_batch_transcribe_persists_ok_and_failed(monkeypatch, tmp_path) -> None:
     assert "failed" in statuses
     routes = {doc.get("provenance", {}).get("route") for doc in docs}
     assert "batch_transcribe" in routes
+
+
+def test_call_store_server_controlled_assignment_revisions_and_iter_all(tmp_path) -> None:
+    from src.api.call_store import RevisionConflictError
+
+    store = CallStore(tmp_path)
+    created = store.save(
+        "c-rev-1",
+        {
+            "agent_id": "Agent-1",
+            "assignment_status": "verified",
+            "assignment_source": "operator_manual",
+            "occurred_at": "2026-03-01T10:00:00+01:00",
+            "call_type": "Billing",
+            "report": {"mode": "full"},
+        },
+        allow_verified_create=True,
+    )
+    assert created["revision"] == 1
+    assert created["agent_id"] == "Agent-1"
+    assert created["occurred_at"] == "2026-03-01T09:00:00+00:00"
+    assert created["call_type"] == "billing"
+
+    # Generic PUT/save without allow_assignment_override cannot overwrite verified agent or occurred_at.
+    stale_put = store.save(
+        "c-rev-1",
+        {
+            "agent_id": "Agent-2",
+            "assignment_status": "verified",
+            "assignment_source": "operator_manual",
+            "occurred_at": "2026-05-01T00:00:00Z",
+            "report": {"mode": "reanalyzed"},
+        },
+        allow_assignment_override=False,
+        allow_verified_create=False,
+    )
+    assert stale_put["revision"] == 2
+    assert stale_put["agent_id"] == "Agent-1"
+    assert stale_put["occurred_at"] == "2026-03-01T09:00:00+00:00"
+
+    # Stale expected_revision raises RevisionConflictError.
+    with pytest.raises(RevisionConflictError):
+        store.update_assignment(
+            "c-rev-1",
+            agent_id="Agent-2",
+            assignment_status="verified",
+            assignment_source="operator_manual",
+            expected_revision=1,
+        )
+
+    # Operator update changes agent, bumps revision, and reports both affected agents.
+    updated_pair = store.update_assignment(
+        "c-rev-1",
+        agent_id="Agent-2",
+        assignment_status="verified",
+        assignment_source="operator_manual",
+        assigned_by="coach-1",
+        expected_revision=2,
+    )
+    assert updated_pair is not None
+    updated_doc, affected = updated_pair
+    assert updated_doc["revision"] == 3
+    assert updated_doc["agent_id"] == "Agent-2"
+    assert affected == {"Agent-1", "Agent-2"}
+
+    # iter_all returns every saved record beyond UI list limits.
+    for i in range(60):
+        store.save(f"bulk-{i:03d}", {"report": {"mode": "full"}})
+    assert len(store.list(limit=50)) == 50
+    assert len(store.iter_all()) == 61

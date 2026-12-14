@@ -101,6 +101,12 @@ export type PipelineReport = Omit<
   insights?: Record<string, unknown>;
   call_id?: string | null;
   customer?: CustomerRef | null;
+  agent_id?: string | null;
+  assignment_status?: string | null;
+  assignment_source?: string | null;
+  occurred_at?: string | null;
+  call_type?: string | null;
+  revision?: number | null;
   /** Typed view of `results` (Fas 5). Null when no analyzers ran. */
   analyzer_results?: AnalyzerResults | null;
   /** Graceful-degradation reasons from the API. */
@@ -415,12 +421,90 @@ export interface AgentPerformanceResponse {
     averages?: Record<string, number | null>;
     observations?: Record<string, number>;
     trend_empathy?: string;
+    trend_reason?: string | null;
     method_version?: string;
     /** Count of compliance flags across the agent's calls (aggregate endpoint does not return the flag text itself). */
     total_compliance_flags?: number;
     avg_flags_per_call?: number;
     [key: string]: unknown;
   };
+  cached?: boolean;
+  selection_source?: "submitted_selection";
+  verified_history?: boolean;
+  selection_warning?: string | null;
+  timestamp: string;
+}
+
+export interface AgentIntervalInput {
+  agent_id: string;
+  start_s?: number | null;
+  end_s?: number | null;
+  assignment_status?: "verified" | "unverified";
+  assignment_source?:
+    | "none"
+    | "operator_manual"
+    | "metadata_import"
+    | "cti_import"
+    | "filename_rule"
+    | "unverified_hint";
+  boundaries_reliable?: boolean;
+}
+
+export interface CallAssignmentPayload {
+  agent_id?: string | null;
+  assignment_status?: "verified" | "unverified" | "unknown" | "multi_agent_ambiguous";
+  assignment_source?:
+    | "none"
+    | "operator_manual"
+    | "metadata_import"
+    | "cti_import"
+    | "filename_rule"
+    | "unverified_hint";
+  agent_intervals?: AgentIntervalInput[] | null;
+  occurred_at?: string | null;
+  call_type?: string | null;
+  assigned_by?: string;
+  expected_revision?: number | null;
+}
+
+export interface AgentHistoryPerformanceResponse {
+  agent_id: string;
+  selection_source: "server_history";
+  verified_history: true;
+  customer_id?: string | null;
+  call_type?: string | null;
+  time_range: {
+    from?: string | null;
+    to?: string | null;
+    interval?: string;
+  };
+  call_count: number;
+  included_count: number;
+  included_call_ids: string[];
+  excluded_count: number;
+  excluded_by_reason: Record<string, number>;
+  excluded_individual_call_ids: string[];
+  averages: Record<string, number | null>;
+  observations: Record<string, number>;
+  denominators: Record<string, number>;
+  total_compliance_flags: number;
+  avg_flags_per_call?: number | null;
+  trend_empathy: string;
+  trend_reason?: string | null;
+  by_call_type: Record<
+    string,
+    {
+      call_count: number;
+      averages: Record<string, number | null>;
+      observations: Record<string, number>;
+      denominators: Record<string, number>;
+      total_compliance_flags: number;
+      avg_flags_per_call?: number | null;
+      trend_empathy: string;
+      trend_reason?: string | null;
+    }
+  >;
+  method_version: string;
   cached?: boolean;
   timestamp: string;
 }
@@ -563,6 +647,12 @@ export interface TranscribeResponse {
   timestamp: string;
   customer?: CustomerRef | null;
   call_id?: string | null;
+  agent_id?: string | null;
+  assignment_status?: string | null;
+  assignment_source?: string | null;
+  occurred_at?: string | null;
+  call_type?: string | null;
+  revision?: number | null;
 }
 
 /** Request shape of POST /transcribe (subset of backend AsrParamsMixin). */
@@ -579,6 +669,18 @@ export interface TranscribeRequest {
   vad?: boolean;
   diarize?: boolean;
   num_speakers?: number | null;
+  agent_id?: string | null;
+  assignment_status?: "verified" | "unverified" | "unknown" | "multi_agent_ambiguous" | null;
+  assignment_source?:
+    | "none"
+    | "operator_manual"
+    | "metadata_import"
+    | "cti_import"
+    | "filename_rule"
+    | "unverified_hint"
+    | null;
+  occurred_at?: string | null;
+  call_type?: string | null;
 }
 
 /** Response shape of POST /batch_transcribe. */
@@ -740,6 +842,10 @@ export class ApiClient {
 
   post<T>(path: string, body: unknown, timeoutMs?: number) {
     return this.request<T>(path, { method: "POST", body: JSON.stringify(body) }, timeoutMs);
+  }
+
+  patch<T>(path: string, body: unknown, timeoutMs?: number) {
+    return this.request<T>(path, { method: "PATCH", body: JSON.stringify(body) }, timeoutMs);
   }
 
   async health(): Promise<boolean> {
@@ -922,7 +1028,7 @@ export class ApiClient {
     );
   }
 
-  /** Aggregate agent metrics for one agent, computed over the given calls (Fas 4). */
+  /** Aggregate agent metrics for one agent over submitted calls (non-verified history). */
   getAgentPerformance<T = AgentPerformanceResponse>(
     agentId: string,
     segmentsList: unknown[][],
@@ -939,6 +1045,14 @@ export class ApiClient {
       },
       180_000,
     );
+  }
+
+  /** Verified, chronologically ordered server history for a single agent. */
+  getAgentHistoryPerformance<T = AgentHistoryPerformanceResponse>(
+    agentId: string,
+    params?: { from?: string; to?: string; call_type?: string; customer_id?: string },
+  ) {
+    return this.get<T>(`/agents/${encodeURIComponent(agentId)}/performance`, params);
   }
 
   /** Hot topics aggregated across the given calls (Fas 4). */
@@ -1118,9 +1232,17 @@ export class ApiClient {
       meta?: Record<string, unknown>;
       created_at?: string;
       customer_id?: string;
+      occurred_at?: string;
+      call_type?: string;
+      agent_id?: string;
     },
   ) {
     return this.post<T>("/calls", { id, ...body });
+  }
+
+  /** Update server-controlled agent assignment, occurrence timestamp, or call type. */
+  updateCallAssignment<T = Record<string, unknown>>(id: string, body: CallAssignmentPayload) {
+    return this.patch<T>(`/calls/${encodeURIComponent(id)}/assignment`, body);
   }
 
   deleteCall<T = { id: string; deleted: boolean }>(id: string) {

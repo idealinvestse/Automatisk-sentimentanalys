@@ -57,6 +57,16 @@ function requireServerCallId(...ids: Array<string | null | undefined>): string {
   return id;
 }
 
+function parseOptionalOccurredAtIso(raw: string): string | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  const dt = new Date(trimmed);
+  if (Number.isNaN(dt.getTime())) {
+    throw new ApiError("Ogiltig samtalstidpunkt – ange datum och tid eller lämna tomt.");
+  }
+  return dt.toISOString();
+}
+
 export default function TranscriptionPage() {
   const labEnabled = isDirectApiEnabled();
   const { status, logs, progress, done, partialAnalysis, connect, disconnect, clearLogs } =
@@ -64,6 +74,10 @@ export default function TranscriptionPage() {
   const [jobIdInput, setJobIdInput] = React.useState("");
   const [selectedFile, setSelectedFile] = React.useState<File | null>(null);
   const [useLocalLlm, setUseLocalLlm] = React.useState(false);
+  const [agentIdInput, setAgentIdInput] = React.useState("");
+  const [verifyManualAssignment, setVerifyManualAssignment] = React.useState(false);
+  const [occurredAtInput, setOccurredAtInput] = React.useState("");
+  const [callTypeInput, setCallTypeInput] = React.useState("");
   const [resolvedCustomer, setResolvedCustomer] = React.useState<CustomerRef | null>(null);
   const [analysisSegments, setAnalysisSegments] = React.useState<unknown[]>([]);
   const [pendingCall, setPendingCall] = React.useState<{
@@ -73,6 +87,11 @@ export default function TranscriptionPage() {
     customer: CustomerRef | null;
     callId: string | null;
     profile: string;
+    agentId?: string;
+    assignmentStatus?: "verified" | "unverified";
+    assignmentSource?: "operator_manual" | "unverified_hint";
+    occurredAt?: string;
+    callType?: string;
   } | null>(null);
   const logEndRef = React.useRef<HTMLDivElement>(null);
   const addRealCall = useCallsStore((state) => state.addRealCall);
@@ -80,6 +99,20 @@ export default function TranscriptionPage() {
   const transcribeMutation = useMutation({
     mutationFn: async () => {
       if (!selectedFile) throw new ApiError("Välj en ljudfil att ladda upp");
+      const trimmedAgent = agentIdInput.trim() || undefined;
+      const occurredAtIso = parseOptionalOccurredAtIso(occurredAtInput);
+      const callTypeSlug = callTypeInput.trim().toLowerCase() || undefined;
+      const assignmentStatus: "verified" | "unverified" | undefined = trimmedAgent
+        ? verifyManualAssignment
+          ? "verified"
+          : "unverified"
+        : undefined;
+      const assignmentSource: "operator_manual" | "unverified_hint" | undefined = trimmedAgent
+        ? verifyManualAssignment
+          ? "operator_manual"
+          : "unverified_hint"
+        : undefined;
+
       // Upload file first
       const uploadResult = await apiClient.upload(selectedFile);
       const uploadedCustomer = uploadResult.customer ?? null;
@@ -96,12 +129,19 @@ export default function TranscriptionPage() {
         device: labEnabled && useLocalLlm ? "cpu" : "auto",
         word_timestamps: true,
         vad: true,
+        ...(trimmedAgent ? { agent_id: trimmedAgent } : {}),
+        ...(assignmentStatus ? { assignment_status: assignmentStatus } : {}),
+        ...(assignmentSource ? { assignment_source: assignmentSource } : {}),
+        ...(occurredAtIso ? { occurred_at: occurredAtIso } : {}),
+        ...(callTypeSlug ? { call_type: callTypeSlug } : {}),
       };
       const transcribeResult = await apiClient.transcribe(req);
 
       // Convert transcript to segments format for analyzePipeline
       const transcript = transcribeResult.transcript as Record<string, unknown>;
-      const rawSegments = transcript.segments as Array<{ speaker: string; text: string; start: number; end?: number }> | undefined;
+      const rawSegments = transcript.segments as
+        | Array<{ speaker: string; text: string; start: number; end?: number }>
+        | undefined;
       const segments = (rawSegments || []).map((s) => ({
         speaker: s.speaker || "UNKNOWN",
         text: s.text,
@@ -119,7 +159,7 @@ export default function TranscriptionPage() {
       setResolvedCustomer(customer);
       const profile = customer?.analyzer_profile ?? "callcenter";
       const callId = transcribeResult.call_id ?? null;
-      const customerLabel = customer?.display_name || customer?.customer_id || "Okänd";
+      const customerLabel = customer?.display_name || customer?.customer_id || "Ej angiven";
 
       // Calculate duration from segments
       const durationS = segments.length > 0 ? segments[segments.length - 1].end : 0;
@@ -133,6 +173,11 @@ export default function TranscriptionPage() {
           customer,
           callId,
           profile,
+          agentId: transcribeResult.agent_id ?? trimmedAgent,
+          assignmentStatus,
+          assignmentSource,
+          occurredAt: transcribeResult.occurred_at ?? occurredAtIso,
+          callType: transcribeResult.call_type ?? callTypeSlug,
         });
         return transcribeResult;
       }
@@ -142,7 +187,19 @@ export default function TranscriptionPage() {
         profile,
         original_filename: uploadResult.filename,
         call_id: callId,
+        ...(trimmedAgent ? { agent_id: trimmedAgent } : {}),
+        ...(assignmentStatus ? { assignment_status: assignmentStatus } : {}),
+        ...(assignmentSource ? { assignment_source: assignmentSource } : {}),
+        ...(occurredAtIso ? { occurred_at: occurredAtIso } : {}),
+        ...(callTypeSlug ? { call_type: callTypeSlug } : {}),
       });
+
+      const resolvedAgentId = report.agent_id ?? transcribeResult.agent_id ?? trimmedAgent ?? null;
+      const resolvedStatus = report.assignment_status ?? transcribeResult.assignment_status ?? "unknown";
+      const resolvedSource = report.assignment_source ?? transcribeResult.assignment_source ?? "none";
+      const resolvedOccurredAt = report.occurred_at ?? transcribeResult.occurred_at ?? occurredAtIso ?? null;
+      const resolvedCallType = report.call_type ?? transcribeResult.call_type ?? callTypeSlug ?? null;
+      const resolvedRevision = report.revision ?? transcribeResult.revision ?? null;
 
       // Server-issued call id is the only identity; never invent `real-${Date.now()}`.
       const call = {
@@ -150,17 +207,23 @@ export default function TranscriptionPage() {
           id: requireServerCallId(report.call_id, callId),
           title: selectedFile.name,
           meta: {
-            agent: "Okänd",
+            agent: resolvedAgentId ?? "Ej tilldelad",
+            agent_id: resolvedAgentId,
+            assignment_status: resolvedStatus,
+            assignment_source: resolvedSource,
+            occurred_at: resolvedOccurredAt,
+            call_type: resolvedCallType,
+            revision: resolvedRevision,
             customer: customerLabel,
             customer_id: customer?.customer_id,
             duration_s: durationS,
-            category: "uppladdad",
+            category: resolvedCallType ?? "uppladdad",
           },
           segments,
         },
         report,
       };
-      addRealCall(call);
+      addRealCall(call, { syncToServer: report.persisted !== true });
 
       return transcribeResult;
     },
@@ -181,22 +244,37 @@ export default function TranscriptionPage() {
       try {
         const report = await apiClient.getAnalysisJobResult(jobId);
         const customerLabel =
-          pendingCall.customer?.display_name || pendingCall.customer?.customer_id || "Okänd";
-        addRealCall({
-          transcript: {
-            id: requireServerCallId(report.call_id, pendingCall.callId),
-            title: pendingCall.title,
-            meta: {
-              agent: "Okänd",
-              customer: customerLabel,
-              customer_id: pendingCall.customer?.customer_id,
-              duration_s: pendingCall.durationS,
-              category: "uppladdad",
+          pendingCall.customer?.display_name || pendingCall.customer?.customer_id || "Ej angiven";
+        const resolvedAgentId = report.agent_id ?? pendingCall.agentId ?? null;
+        const resolvedStatus =
+          report.assignment_status ?? pendingCall.assignmentStatus ?? "unknown";
+        const resolvedSource = report.assignment_source ?? pendingCall.assignmentSource ?? "none";
+        const resolvedOccurredAt = report.occurred_at ?? pendingCall.occurredAt ?? null;
+        const resolvedCallType = report.call_type ?? pendingCall.callType ?? null;
+        addRealCall(
+          {
+            transcript: {
+              id: requireServerCallId(report.call_id, pendingCall.callId),
+              title: pendingCall.title,
+              meta: {
+                agent: resolvedAgentId ?? "Ej tilldelad",
+                agent_id: resolvedAgentId,
+                assignment_status: resolvedStatus,
+                assignment_source: resolvedSource,
+                occurred_at: resolvedOccurredAt,
+                call_type: resolvedCallType,
+                revision: report.revision ?? null,
+                customer: customerLabel,
+                customer_id: pendingCall.customer?.customer_id,
+                duration_s: pendingCall.durationS,
+                category: resolvedCallType ?? "uppladdad",
+              },
+              segments: pendingCall.segments,
             },
-            segments: pendingCall.segments,
+            report,
           },
-          report,
-        });
+          { syncToServer: report.persisted !== true },
+        );
         setPendingCall(null);
         setAnalysisSegments([]);
         notifySuccess("Lokal LM Studio-analys klar - samtal sparat i dashboard");
@@ -294,6 +372,56 @@ export default function TranscriptionPage() {
                 onCheckedChange={(checked) => setUseLocalLlm(checked === true)}
               />
               Kör efteranalys lokalt med LM Studio (CPU-ASR, 70k-profil)
+            </label>
+          ) : null}
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div className="flex flex-col gap-1.5">
+              <label htmlFor="agent-id" className="text-xs font-medium text-muted-foreground">
+                Telefonist-ID (valfritt)
+              </label>
+              <Input
+                id="agent-id"
+                placeholder="t.ex. Agent-101 (lämna tomt om ej tilldelad)"
+                value={agentIdInput}
+                onChange={(e) => {
+                  setAgentIdInput(e.target.value);
+                  if (!e.target.value.trim()) setVerifyManualAssignment(false);
+                }}
+                disabled={transcribeMutation.isPending}
+              />
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <label htmlFor="occurred-at" className="text-xs font-medium text-muted-foreground">
+                Samtalstidpunkt (valfritt)
+              </label>
+              <Input
+                id="occurred-at"
+                type="datetime-local"
+                value={occurredAtInput}
+                onChange={(e) => setOccurredAtInput(e.target.value)}
+                disabled={transcribeMutation.isPending}
+              />
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <label htmlFor="call-type" className="text-xs font-medium text-muted-foreground">
+                Ärendetyp (valfritt)
+              </label>
+              <Input
+                id="call-type"
+                placeholder="t.ex. billing, support"
+                value={callTypeInput}
+                onChange={(e) => setCallTypeInput(e.target.value)}
+                disabled={transcribeMutation.isPending}
+              />
+            </div>
+          </div>
+          {agentIdInput.trim() ? (
+            <label className="flex items-center gap-2 text-sm">
+              <Checkbox
+                checked={verifyManualAssignment}
+                onCheckedChange={(checked) => setVerifyManualAssignment(checked === true)}
+              />
+              Verifierad manuell koppling (krävs för individuell uppföljning)
             </label>
           ) : null}
           <div className="flex flex-col gap-1.5">

@@ -228,7 +228,7 @@ test.describe("/analysis page — analyzer cards", () => {
     await expect(page.getByRole("heading", { name: "Empati", exact: true })).toBeVisible();
 
     // ResolutionProbabilityCard
-    await expect(page.getByRole("heading", { name: "Lösnings sannolikhet" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Lösning & avslut" })).toBeVisible();
 
     // JourneyCard
     await expect(page.getByRole("heading", { name: "Kundens resa (multi-turn)" })).toBeVisible();
@@ -320,7 +320,7 @@ test.describe("Overview page — Fas 5 aggregator KPIs", () => {
     await expect(page.getByText("Snitt CES")).toBeVisible({ timeout: 15000 });
     await expect(page.getByText("Coaching-insikter")).toBeVisible();
     await expect(page.getByText("Upsell-möjligheter")).toBeVisible();
-    await expect(page.getByText("Snitt lösningsgrad")).toBeVisible();
+    await expect(page.getByText("Lösningsstatus")).toBeVisible();
   });
 
   test("no console errors on overview", async ({ page }) => {

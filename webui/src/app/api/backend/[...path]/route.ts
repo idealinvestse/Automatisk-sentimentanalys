@@ -25,6 +25,7 @@ const ALLOWED_PATHS = new Set([
   "analyze_pipeline/partial",
   "analyze_pipeline/compare",
   "agent_performance/:id",
+  "agents/:id/performance",
   "insights/hot_topics",
   "search/semantic",
   "qa/score",
@@ -33,6 +34,7 @@ const ALLOWED_PATHS = new Set([
   "alerting/reset-circuit-breaker",
   "calls",
   "calls/:id",
+  "calls/:id/assignment",
   "llm/analysis-profiles",
   "llm/analysis-profiles/:id",
   "upload",
@@ -70,7 +72,7 @@ function isAllowedPath(parts: string[]): boolean {
     .split("/")
     .map((part, index) => {
       if (
-        (index === 1 && ["agent_performance", "calls"].includes(parts[0]?.toLowerCase() ?? "")) ||
+        (index === 1 && ["agent_performance", "agents", "calls"].includes(parts[0]?.toLowerCase() ?? "")) ||
         (index === 2 && parts[0]?.toLowerCase() === "llm") ||
         (index === 2 && parts[0]?.toLowerCase() === "transcription")
       ) {

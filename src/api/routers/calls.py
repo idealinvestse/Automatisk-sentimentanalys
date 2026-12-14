@@ -7,8 +7,10 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
-from ..call_persistence import get_call_store
-from ..call_store import CallStore, new_call_id
+from ...core.call_identity import collect_record_agent_ids
+from ..call_persistence import get_call_store, invalidate_agent_caches
+from ..call_store import CallStore, RevisionConflictError, new_call_id
+from ..schemas import CallAssignmentRequest
 
 router = APIRouter(prefix="/calls", tags=["Calls"])
 
@@ -23,6 +25,12 @@ class CallUpsertRequest(BaseModel):
     created_at: str | None = None
     customer_id: str | None = None
     status: str | None = None
+    occurred_at: str | None = None
+    call_type: str | None = None
+    agent_id: str | None = None
+    assignment_status: str | None = None
+    assignment_source: str | None = None
+    agent_intervals: list[dict[str, Any]] | None = None
 
 
 class CallListResponse(BaseModel):
@@ -55,11 +63,11 @@ async def get_call(call_id: str, request: Request) -> dict[str, Any]:
 
 @router.put("/{call_id}")
 async def upsert_call(call_id: str, body: CallUpsertRequest, request: Request) -> dict[str, Any]:
-    """Create or update a saved call (id in path must match body.id)."""
+    """Create or update a saved call without overwriting server-verified attribution."""
     if body.id is not None and body.id != call_id:
         raise HTTPException(status_code=422, detail="Path id must match body.id")
     try:
-        return _store(request).save(
+        saved = _store(request).save(
             call_id,
             {
                 "transcript": body.transcript,
@@ -68,18 +76,31 @@ async def upsert_call(call_id: str, body: CallUpsertRequest, request: Request) -
                 "created_at": body.created_at,
                 "customer_id": body.customer_id,
                 "status": body.status,
+                "occurred_at": body.occurred_at,
+                "call_type": body.call_type,
+                "agent_id": body.agent_id,
+                "assignment_status": body.assignment_status,
+                "assignment_source": body.assignment_source,
+                "agent_intervals": body.agent_intervals,
             },
+            allow_assignment_override=False,
+            allow_verified_create=False,
         )
+        invalidate_agent_caches(
+            getattr(request.app.state, "cache", None),
+            collect_record_agent_ids(saved),
+        )
+        return saved
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.post("")
 async def create_call(body: CallUpsertRequest, request: Request) -> dict[str, Any]:
-    """Create or update a saved call."""
+    """Create or update a saved call without self-verifying agent attribution."""
     call_id = body.id or new_call_id()
     try:
-        return _store(request).save(
+        saved = _store(request).save(
             call_id,
             {
                 "transcript": body.transcript,
@@ -88,20 +109,74 @@ async def create_call(body: CallUpsertRequest, request: Request) -> dict[str, An
                 "created_at": body.created_at,
                 "customer_id": body.customer_id,
                 "status": body.status or "completed",
+                "occurred_at": body.occurred_at,
+                "call_type": body.call_type,
+                "agent_id": body.agent_id,
+                "assignment_status": body.assignment_status,
+                "assignment_source": body.assignment_source,
+                "agent_intervals": body.agent_intervals,
             },
+            allow_assignment_override=False,
+            allow_verified_create=False,
         )
+        invalidate_agent_caches(
+            getattr(request.app.state, "cache", None),
+            collect_record_agent_ids(saved),
+        )
+        return saved
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.patch("/{call_id}/assignment")
+async def update_call_assignment(
+    call_id: str,
+    body: CallAssignmentRequest,
+    request: Request,
+) -> dict[str, Any]:
+    """Server-controlled operator assignment update with optimistic revision locking."""
+    store = _store(request)
+    try:
+        result = store.update_assignment(
+            call_id,
+            agent_id=body.agent_id,
+            assignment_status=body.assignment_status,
+            assignment_source=body.assignment_source,
+            agent_intervals=(
+                [iv.model_dump() for iv in body.agent_intervals]
+                if body.agent_intervals is not None
+                else None
+            ),
+            occurred_at=body.occurred_at,
+            update_occurred_at="occurred_at" in body.model_fields_set,
+            call_type=body.call_type,
+            update_call_type="call_type" in body.model_fields_set,
+            assigned_by=body.assigned_by,
+            expected_revision=body.expected_revision,
+        )
+    except RevisionConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    if result is None:
+        raise HTTPException(status_code=404, detail="Call not found")
+    updated_doc, affected_agents = result
+    invalidate_agent_caches(getattr(request.app.state, "cache", None), affected_agents)
+    return updated_doc
 
 
 @router.delete("/{call_id}")
 async def delete_call(call_id: str, request: Request) -> dict[str, Any]:
     """Delete a saved call and every analysis-job artifact for it (AUD-08)."""
     store = _store(request)
-    if store.get(call_id) is None:
+    existing = store.get(call_id)
+    if existing is None:
         raise HTTPException(status_code=404, detail="Call not found")
+    affected = collect_record_agent_ids(existing)
     manager = getattr(request.app.state, "analysis_jobs", None)
     if manager is not None:
         manager.delete_by_call_id(call_id)
     store.delete(call_id)
+    invalidate_agent_caches(getattr(request.app.state, "cache", None), affected)
     return {"id": call_id, "deleted": True}

@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from src.agent_performance import (
+    aggregate_agent_history,
     aggregate_agent_performance,
     aggregate_team_performance,
     compute_call_agent_performance,
@@ -139,3 +140,91 @@ class TestAgentPerformanceMetrics:
         agg = aggregate_team_performance(perfs)
         assert agg["team_call_count"] == 1
         assert "team_averages" in agg
+
+    def test_chronological_trend_and_missing_timestamp_guard(self):
+        good = compute_call_agent_performance(
+            SEGMENTS_GOOD, role_map=ROLE_MAP, sentiment_results=SENTIMENTS_GOOD
+        )
+        bad = compute_call_agent_performance(
+            SEGMENTS_BAD,
+            role_map=ROLE_MAP,
+            sentiment_results=[
+                {"label": "negativ", "score": 0.9},
+                {"label": "neutral", "score": 0.9},
+            ],
+        )
+        meta_chrono = [
+            {"call_id": "c1", "occurred_at": "2026-03-01T10:00:00Z", "call_type": "billing"},
+            {"call_id": "c2", "occurred_at": "2026-03-02T10:00:00Z", "call_type": "billing"},
+            {"call_id": "c3", "occurred_at": "2026-03-03T10:00:00Z", "call_type": "support"},
+            {"call_id": "c4", "occurred_at": "2026-03-04T10:00:00Z", "call_type": "support"},
+        ]
+        fwd = aggregate_agent_performance(
+            [bad, bad, good, good], agent_id="Agent-1", call_metadata=meta_chrono
+        )
+        rev = aggregate_agent_performance(
+            [good, good, bad, bad], agent_id="Agent-1", call_metadata=list(reversed(meta_chrono))
+        )
+        assert fwd["trend_empathy"] == "improving"
+        assert rev["trend_empathy"] == "improving"
+        assert fwd["included_call_ids"] == ["c1", "c2", "c3", "c4"]
+        assert rev["included_call_ids"] == ["c1", "c2", "c3", "c4"]
+        assert fwd["verified_history"] is False
+        assert set(fwd["by_call_type"].keys()) == {"billing", "support"}
+
+        # Missing occurred_at must report not_evaluable instead of "stable".
+        no_time = aggregate_agent_performance([good, good, good, good], agent_id="Agent-1")
+        assert no_time["trend_empathy"] == "not_evaluable"
+        assert no_time["trend_reason"] == "missing_occurred_at"
+
+    def test_aggregate_agent_history_half_open_and_revision_dedup(self):
+        good = compute_call_agent_performance(
+            SEGMENTS_GOOD, role_map=ROLE_MAP, sentiment_results=SENTIMENTS_GOOD
+        )
+        bad = compute_call_agent_performance(
+            SEGMENTS_BAD,
+            role_map=ROLE_MAP,
+            sentiment_results=[
+                {"label": "negativ", "score": 0.9},
+                {"label": "neutral", "score": 0.9},
+            ],
+        )
+        records = [
+            {
+                "id": "c1",
+                "revision": 1,
+                "agent_id": "a1",
+                "assignment_status": "verified",
+                "occurred_at": "2026-03-01T10:00:00Z",
+                "call_type": "billing",
+                "report": {"results": {"agent_performance": good.model_dump()}},
+            },
+            {
+                "id": "c1",
+                "revision": 2,
+                "agent_id": "a1",
+                "assignment_status": "verified",
+                "occurred_at": "2026-03-01T10:00:00Z",
+                "call_type": "billing",
+                "report": {"results": {"agent_performance": bad.model_dump()}},
+            },
+            {
+                "id": "c2",
+                "revision": 1,
+                "agent_id": "a1",
+                "assignment_status": "verified",
+                "occurred_at": "2026-03-02T10:00:00Z",
+                "call_type": "support",
+                "report": {"results": {"agent_performance": good.model_dump()}},
+            },
+        ]
+        hist = aggregate_agent_history(
+            records,
+            agent_id="a1",
+            from_ts="2026-03-01T10:00:00Z",
+            to_ts="2026-03-02T10:00:00Z",
+        )
+        assert hist["included_call_ids"] == ["c1"]
+        assert hist["averages"]["empathy_score"] == 0.0  # revision 2 overwrote revision 1
+        assert hist["excluded_by_reason"]["superseded_revision"] == 1
+        assert hist["excluded_by_reason"]["outside_time_range"] == 1

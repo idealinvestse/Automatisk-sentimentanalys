@@ -45,6 +45,12 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any, Literal
 
+from .core.call_identity import (
+    evaluate_call_attribution,
+    normalize_call_type,
+    parse_aware_timestamp_utc,
+    validate_agent_id,
+)
 from .core.closure_resolution import analyze_closure_and_resolution
 from .core.models import Segment
 from .core.word_turns import (
@@ -169,7 +175,7 @@ CASUAL_MARKERS = {
 
 
 _METRIC_METHOD_VERSION = "metrics_v2"
-_AGENT_AGG_METHOD_VERSION = "agent_agg_v2"
+_AGENT_AGG_METHOD_VERSION = "agent_agg_v3"
 
 _CONFIRMING_BACKCHANNEL_RE = re.compile(
     r"^\s*(?:mm+|mhm|aha|jaha|ja|okej|ok|precis|just\s+det|absolut|förstår|jag\s+förstår|jag\s+hör)[.!,\s]*$",
@@ -1197,62 +1203,450 @@ def _mean_or_none(values: list[float | None]) -> tuple[float | None, int]:
     return round(sum(present) / len(present), 3), len(present)
 
 
-def aggregate_agent_performance(
-    per_call_perfs: list[CallAgentPerformance],
-    agent_id: str | None = None,
-) -> dict[str, Any]:
-    """Aggregate stats over per-call performances using only measured observations."""
-    if not per_call_perfs:
-        return {
-            "agent_id": agent_id,
-            "call_count": 0,
-            "averages": {},
-            "observations": {},
-            "method_version": _AGENT_AGG_METHOD_VERSION,
-        }
+def _safe_parse_utc(raw: Any) -> datetime | None:
+    if raw is None:
+        return None
+    try:
+        return parse_aware_timestamp_utc(raw)
+    except ValueError:
+        return None
 
-    n = len(per_call_perfs)
-    avg_empathy, emp_obs = _mean_or_none([p.agent.empathy_score for p in per_call_perfs])
-    avg_talk_ratio, talk_obs = _mean_or_none([p.agent.talk_ratio for p in per_call_perfs])
-    avg_formality, form_obs = _mean_or_none([p.agent.lexical_formality for p in per_call_perfs])
-    avg_deesc, deesc_obs = _mean_or_none(
-        [p.agent.de_escalation_effectiveness for p in per_call_perfs]
-    )
-    total_flags = sum(len(p.agent.compliance_flags) for p in per_call_perfs)
 
-    emp_vals = [
-        float(p.agent.empathy_score) for p in per_call_perfs if p.agent.empathy_score is not None
+def _compute_empathy_trend(
+    ordered_calls: Sequence[tuple[datetime | None, str, CallAgentPerformance]],
+) -> tuple[str, str | None]:
+    if not ordered_calls:
+        return "insufficient_data", "insufficient_observations"
+    if any(occ is None for occ, _, _ in ordered_calls):
+        return "not_evaluable", "missing_occurred_at"
+    emp_points = [
+        (occ, cid, float(perf.agent.empathy_score))
+        for occ, cid, perf in ordered_calls
+        if perf.agent.empathy_score is not None and occ is not None
     ]
-    trend = "insufficient_data"
-    if len(emp_vals) >= 4:
-        mid = len(emp_vals) // 2
-        e1 = sum(emp_vals[:mid]) / mid
-        e2 = sum(emp_vals[mid:]) / (len(emp_vals) - mid)
-        if e2 - e1 > 0.1:
-            trend = "improving"
-        elif e1 - e2 > 0.1:
-            trend = "declining"
-        else:
-            trend = "stable"
+    if len(emp_points) < 4:
+        return "insufficient_data", "insufficient_observations"
+    emp_points.sort(key=lambda item: (item[0], item[1]))
+    mid = len(emp_points) // 2
+    e1 = sum(v for _, _, v in emp_points[:mid]) / mid
+    e2 = sum(v for _, _, v in emp_points[mid:]) / (len(emp_points) - mid)
+    if e2 - e1 > 0.1:
+        return "improving", None
+    if e1 - e2 > 0.1:
+        return "declining", None
+    return "stable", None
 
+
+def _summarize_call_entries(
+    entries: Sequence[dict[str, Any]],
+) -> dict[str, Any]:
+    ordered = sorted(
+        entries,
+        key=lambda e: (
+            e["occ_utc"] is None,
+            e["occ_utc"] or datetime.max.replace(tzinfo=UTC),
+            e["sort_id"],
+        ),
+    )
+    perfs = [e["perf"] for e in ordered]
+    n = len(perfs)
+    avg_empathy, emp_obs = _mean_or_none([p.agent.empathy_score for p in perfs])
+    avg_talk_ratio, talk_obs = _mean_or_none([p.agent.talk_ratio for p in perfs])
+    avg_formality, form_obs = _mean_or_none([p.agent.lexical_formality for p in perfs])
+    avg_deesc, deesc_obs = _mean_or_none([p.agent.de_escalation_effectiveness for p in perfs])
+    avg_qa, qa_obs = _mean_or_none([e.get("qa_score") for e in ordered])
+    total_flags = sum(len(p.agent.compliance_flags) for p in perfs)
+
+    trend, trend_reason = _compute_empathy_trend(
+        [(e["occ_utc"], e["sort_id"], e["perf"]) for e in ordered]
+    )
+    observations = {
+        "empathy_score": emp_obs,
+        "talk_ratio": talk_obs,
+        "lexical_formality": form_obs,
+        "de_escalation_effectiveness": deesc_obs,
+        "qa_score": qa_obs,
+    }
     return {
-        "agent_id": agent_id or "unknown",
         "call_count": n,
         "averages": {
             "empathy_score": avg_empathy,
             "talk_ratio": avg_talk_ratio,
             "lexical_formality": avg_formality,
             "de_escalation_effectiveness": avg_deesc,
+            "qa_score": avg_qa,
         },
-        "observations": {
-            "empathy_score": emp_obs,
-            "talk_ratio": talk_obs,
-            "lexical_formality": form_obs,
-            "de_escalation_effectiveness": deesc_obs,
-        },
+        "observations": observations,
+        "denominators": {**observations, "calls": n},
         "total_compliance_flags": total_flags,
-        "avg_flags_per_call": round(total_flags / n, 2),
+        "avg_flags_per_call": round(total_flags / n, 2) if n else None,
         "trend_empathy": trend,
+        "trend_reason": trend_reason,
+    }
+
+
+def _dedup_key_sort_tuple(item: dict[str, Any]) -> tuple[int, str, int]:
+    rev = item.get("revision")
+    rev_num = int(rev) if isinstance(rev, int) and not isinstance(rev, bool) else 0
+    updated_at = str(item.get("updated_at") or "")
+    idx = int(item.get("_idx", 0))
+    return (rev_num, updated_at, idx)
+
+
+def aggregate_agent_performance(
+    per_call_perfs: Sequence[CallAgentPerformance],
+    agent_id: str | None = None,
+    *,
+    call_metadata: Sequence[dict[str, Any]] | None = None,
+    from_ts: str | datetime | None = None,
+    to_ts: str | datetime | None = None,
+    verified_history: bool = False,
+) -> dict[str, Any]:
+    """Aggregate stats over per-call performances in chronological order."""
+    from_utc = parse_aware_timestamp_utc(from_ts)
+    to_utc = parse_aware_timestamp_utc(to_ts)
+    if from_utc is not None and to_utc is not None and from_utc >= to_utc:
+        raise ValueError("from timestamp must be earlier than to timestamp")
+
+    if call_metadata is not None and len(call_metadata) != len(per_call_perfs):
+        raise ValueError("call_metadata length must match per_call_perfs length")
+
+    selection_source = "server_history" if verified_history else "submitted_selection"
+    selection_warning = None if verified_history else "submitted_selection_not_verified_history"
+
+    if not per_call_perfs:
+        return {
+            "agent_id": agent_id,
+            "call_count": 0,
+            "averages": {},
+            "observations": {},
+            "denominators": {"calls": 0},
+            "total_compliance_flags": 0,
+            "avg_flags_per_call": None,
+            "trend_empathy": "insufficient_data",
+            "trend_reason": "insufficient_observations",
+            "by_call_type": {},
+            "included_call_ids": [],
+            "excluded_by_reason": {},
+            "verified_history": verified_history,
+            "selection_source": selection_source,
+            "selection_warning": selection_warning,
+            "method_version": _AGENT_AGG_METHOD_VERSION,
+        }
+
+    excluded_by_reason: dict[str, int] = {}
+    entries: list[dict[str, Any]] = []
+    if call_metadata is not None:
+        by_cid: dict[str, dict[str, Any]] = {}
+        anon_entries: list[dict[str, Any]] = []
+        for idx, (perf, raw_meta) in enumerate(zip(per_call_perfs, call_metadata, strict=True)):
+            meta = dict(raw_meta or {})
+            cid_raw = meta.get("call_id") or meta.get("id")
+            cid = str(cid_raw).strip() if cid_raw is not None and str(cid_raw).strip() else None
+            row = {
+                "perf": perf,
+                "call_id": cid,
+                "sort_id": cid or f"__idx_{idx:06d}",
+                "occ_utc": _safe_parse_utc(meta.get("occurred_at")),
+                "call_type": normalize_call_type(meta.get("call_type")),
+                "qa_score": meta.get("qa_score"),
+                "revision": meta.get("revision"),
+                "updated_at": meta.get("updated_at"),
+                "_idx": idx,
+            }
+            if cid is None:
+                anon_entries.append(row)
+                continue
+            prev = by_cid.get(cid)
+            if prev is None:
+                by_cid[cid] = row
+            else:
+                excluded_by_reason["superseded_revision"] = (
+                    excluded_by_reason.get("superseded_revision", 0) + 1
+                )
+                if _dedup_key_sort_tuple(row) > _dedup_key_sort_tuple(prev):
+                    by_cid[cid] = row
+        candidates = [*by_cid.values(), *anon_entries]
+    else:
+        candidates = [
+            {
+                "perf": perf,
+                "call_id": None,
+                "sort_id": f"__idx_{idx:06d}",
+                "occ_utc": None,
+                "call_type": None,
+                "qa_score": None,
+            }
+            for idx, perf in enumerate(per_call_perfs)
+        ]
+
+    for row in candidates:
+        occ_utc = row["occ_utc"]
+        if from_utc is not None or to_utc is not None:
+            if occ_utc is None:
+                excluded_by_reason["missing_occurred_at"] = (
+                    excluded_by_reason.get("missing_occurred_at", 0) + 1
+                )
+                continue
+            if (from_utc is not None and occ_utc < from_utc) or (
+                to_utc is not None and occ_utc >= to_utc
+            ):
+                excluded_by_reason["outside_time_range"] = (
+                    excluded_by_reason.get("outside_time_range", 0) + 1
+                )
+                continue
+        entries.append(row)
+
+    ordered = sorted(
+        entries,
+        key=lambda e: (
+            e["occ_utc"] is None,
+            e["occ_utc"] or datetime.max.replace(tzinfo=UTC),
+            e["sort_id"],
+        ),
+    )
+    summary = _summarize_call_entries(ordered)
+
+    by_type_buckets: dict[str, list[dict[str, Any]]] = {}
+    for row in ordered:
+        bucket = row["call_type"] or "unspecified"
+        by_type_buckets.setdefault(bucket, []).append(row)
+    by_call_type = {
+        ctype: _summarize_call_entries(bucket_rows)
+        for ctype, bucket_rows in sorted(by_type_buckets.items())
+    }
+
+    return {
+        "agent_id": agent_id or "unknown",
+        **summary,
+        "by_call_type": by_call_type,
+        "included_call_ids": [row["call_id"] for row in ordered if row["call_id"] is not None],
+        "excluded_by_reason": excluded_by_reason,
+        "verified_history": verified_history,
+        "selection_source": selection_source,
+        "selection_warning": selection_warning,
+        "method_version": _AGENT_AGG_METHOD_VERSION,
+        "computed_at": datetime.now(UTC).isoformat(),
+    }
+
+
+def _extract_stored_perf_and_qa(
+    record: dict[str, Any],
+    attr_meta: dict[str, Any] | None,
+) -> tuple[CallAgentPerformance | None, float | None]:
+    report = record.get("report")
+    report_dict: dict[str, Any] = report if isinstance(report, dict) else {}
+    raw_results = report_dict.get("results")
+    results: dict[str, Any] = raw_results if isinstance(raw_results, dict) else {}
+
+    perf: CallAgentPerformance | None = None
+    if attr_meta and attr_meta.get("multi_agent"):
+        intervals = attr_meta.get("intervals") or []
+        transcript = record.get("transcript")
+        segments = transcript.get("segments") if isinstance(transcript, dict) else None
+        if isinstance(segments, list) and segments:
+            timed_indices: list[int] = []
+            for idx, seg in enumerate(segments):
+                if not isinstance(seg, dict):
+                    continue
+                s_val = seg.get("start")
+                e_val = seg.get("end")
+                if (
+                    isinstance(s_val, bool)
+                    or isinstance(e_val, bool)
+                    or not isinstance(s_val, int | float)
+                    or not isinstance(e_val, int | float)
+                    or float(e_val) <= float(s_val)
+                ):
+                    continue
+                if any(
+                    float(e_val) > float(iv["start_s"]) + 1e-6
+                    and float(s_val) < float(iv["end_s"]) - 1e-6
+                    for iv in intervals
+                ):
+                    timed_indices.append(idx)
+            if timed_indices:
+                sub_segs = [segments[i] for i in timed_indices]
+                raw_role = results.get("role")
+                role_block: dict[str, Any] = raw_role if isinstance(raw_role, dict) else {}
+                role_map = (
+                    role_block.get("roles") if isinstance(role_block.get("roles"), dict) else None
+                )
+                all_sent = report_dict.get("sentiment_results")
+                sub_sent = (
+                    [all_sent[i] for i in timed_indices]
+                    if isinstance(all_sent, list) and len(all_sent) == len(segments)
+                    else None
+                )
+                perf = compute_call_agent_performance(
+                    sub_segs, role_map=role_map, sentiment_results=sub_sent
+                )
+
+    if perf is None:
+        raw_ap = (
+            results.get("agent_performance")
+            or report_dict.get("agent_performance")
+            or record.get("agent_performance")
+        )
+        if isinstance(raw_ap, dict):
+            try:
+                perf = CallAgentPerformance.model_validate(raw_ap)
+            except Exception:
+                perf = None
+
+    qa_score: float | None = None
+    raw_qa = results.get("qa") or results.get("compliance_qa") or report_dict.get("qa")
+    if isinstance(raw_qa, dict) and raw_qa.get("status") != "not_evaluable":
+        raw_val = raw_qa.get("overall_qa_score")
+        if isinstance(raw_val, int | float) and not isinstance(raw_val, bool):
+            qa_score = float(raw_val)
+
+    return perf, qa_score
+
+
+def aggregate_agent_history(
+    records: Sequence[dict[str, Any]],
+    agent_id: str,
+    *,
+    from_ts: str | datetime | None = None,
+    to_ts: str | datetime | None = None,
+    customer_id: str | None = None,
+    call_type: str | None = None,
+) -> dict[str, Any]:
+    """Build verified, chronologically ordered agent history from stored CallStore records."""
+    validated_agent = validate_agent_id(agent_id)
+    if validated_agent is None:
+        raise ValueError("agent_id is required")
+
+    from_utc = parse_aware_timestamp_utc(from_ts)
+    to_utc = parse_aware_timestamp_utc(to_ts)
+    if from_utc is not None and to_utc is not None and from_utc >= to_utc:
+        raise ValueError("from timestamp must be earlier than to timestamp")
+
+    target_call_type = normalize_call_type(call_type)
+
+    excluded_by_reason: dict[str, int] = {}
+    excluded_individual: list[str] = []
+
+    def _bump_reason(reason: str) -> None:
+        excluded_by_reason[reason] = excluded_by_reason.get(reason, 0) + 1
+
+    # Step 1: Select one latest valid revision per call_id.
+    deduped: dict[str, dict[str, Any]] = {}
+    for idx, rec in enumerate(records):
+        if not isinstance(rec, dict):
+            _bump_reason("missing_call_id")
+            continue
+        raw_cid = rec.get("id") or rec.get("call_id")
+        cid = str(raw_cid).strip() if raw_cid is not None and str(raw_cid).strip() else None
+        if cid is None:
+            _bump_reason("missing_call_id")
+            continue
+        candidate = {**rec, "_idx": idx}
+        prev = deduped.get(cid)
+        if prev is None:
+            deduped[cid] = candidate
+        else:
+            _bump_reason("superseded_revision")
+            if _dedup_key_sort_tuple(candidate) > _dedup_key_sort_tuple(prev):
+                deduped[cid] = candidate
+
+    # Deterministic iteration independent of filesystem scan order.
+    included_entries: list[dict[str, Any]] = []
+    for cid in sorted(deduped):
+        rec = deduped[cid]
+        if customer_id is not None and rec.get("customer_id") != customer_id:
+            _bump_reason("wrong_customer")
+            continue
+
+        attributable, attr_reason, attr_meta = evaluate_call_attribution(rec, validated_agent)
+        if not attributable:
+            reason = attr_reason or "unverified_assignment"
+            _bump_reason(reason)
+            if reason in {
+                "unknown_agent",
+                "unverified_assignment",
+                "multi_agent_unreliable_boundaries",
+            }:
+                excluded_individual.append(cid)
+            continue
+
+        rec_call_type = normalize_call_type(rec.get("call_type"))
+        if target_call_type is not None and rec_call_type != target_call_type:
+            _bump_reason("wrong_call_type")
+            continue
+
+        occ_utc = _safe_parse_utc(rec.get("occurred_at"))
+        if from_utc is not None or to_utc is not None:
+            if occ_utc is None:
+                _bump_reason("missing_occurred_at")
+                continue
+            if (from_utc is not None and occ_utc < from_utc) or (
+                to_utc is not None and occ_utc >= to_utc
+            ):
+                _bump_reason("outside_time_range")
+                continue
+
+        perf, qa_score = _extract_stored_perf_and_qa(rec, attr_meta)
+        if perf is None:
+            _bump_reason("missing_report")
+            continue
+
+        included_entries.append(
+            {
+                "call_id": cid,
+                "sort_id": cid,
+                "occ_utc": occ_utc,
+                "call_type": rec_call_type,
+                "perf": perf,
+                "qa_score": qa_score,
+            }
+        )
+
+    ordered = sorted(
+        included_entries,
+        key=lambda e: (
+            e["occ_utc"] is None,
+            e["occ_utc"] or datetime.max.replace(tzinfo=UTC),
+            e["sort_id"],
+        ),
+    )
+    summary = _summarize_call_entries(ordered)
+
+    by_type_buckets: dict[str, list[dict[str, Any]]] = {}
+    for row in ordered:
+        bucket = row["call_type"] or "unspecified"
+        by_type_buckets.setdefault(bucket, []).append(row)
+    by_call_type = {
+        ctype: _summarize_call_entries(bucket_rows)
+        for ctype, bucket_rows in sorted(by_type_buckets.items())
+    }
+
+    return {
+        "agent_id": validated_agent,
+        "selection_source": "server_history",
+        "verified_history": True,
+        "customer_id": customer_id,
+        "call_type": target_call_type,
+        "time_range": {
+            "from": from_utc.isoformat() if from_utc is not None else None,
+            "to": to_utc.isoformat() if to_utc is not None else None,
+            "interval": "half_open_utc",
+        },
+        "call_count": summary["call_count"],
+        "included_count": summary["call_count"],
+        "included_call_ids": [row["call_id"] for row in ordered],
+        "excluded_count": sum(excluded_by_reason.values()),
+        "excluded_by_reason": excluded_by_reason,
+        "excluded_individual_call_ids": excluded_individual,
+        "averages": summary["averages"],
+        "observations": summary["observations"],
+        "denominators": summary["denominators"],
+        "total_compliance_flags": summary["total_compliance_flags"],
+        "avg_flags_per_call": summary["avg_flags_per_call"],
+        "trend_empathy": summary["trend_empathy"],
+        "trend_reason": summary["trend_reason"],
+        "by_call_type": by_call_type,
         "method_version": _AGENT_AGG_METHOD_VERSION,
         "computed_at": datetime.now(UTC).isoformat(),
     }
@@ -1284,6 +1678,7 @@ __all__ = [
     "compute_talk_ratios",
     "compute_turn_timing_dynamics",
     "count_questions_in_text",
+    "aggregate_agent_history",
     "aggregate_agent_performance",
     "aggregate_team_performance",
 ]

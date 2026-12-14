@@ -12,6 +12,9 @@ export interface CallRow {
   callId: string;
   title: string;
   agent: string;
+  agentId?: string | null;
+  assignmentStatus?: string | null;
+  callType?: string | null;
   category: string;
   sentiment: SentimentLabel;
   sentimentScore: number;
@@ -20,7 +23,7 @@ export interface CallRow {
   qaPassed: boolean | null;
   qaScore: number | null;
   durationS: number;
-  timestamp: string;
+  timestamp: string | null;
 }
 
 export const MOCK_CALLS: CallRow[] = [

@@ -960,3 +960,71 @@ def test_pr04_k11_k14_k15_k17_verified_llm_evidence_and_telemetry(
     rep_off = pipe_off.analyze_segments(long_segs)
     assert rep_off.results["llm_telemetry"]["llm_calls"] == 0
     assert rep_off.results["llm_telemetry"]["cost_usd"] == 0.0
+
+
+def test_pr05_k10_and_k18_chronology_and_server_attribution(tmp_path) -> None:
+    """PR 05 / K10 & K18 regression: order invariance, UTC [from, to), and server attribution."""
+    from src.agent_performance import aggregate_agent_history
+    from src.api.call_store import CallStore
+
+    k10 = get_case_by_id("K10")
+    k10_inp = k10["input"]
+    k10_trends: list[str] = []
+    filtered_ids: list[str] = []
+    for idx, order in enumerate(k10_inp["orders"]):
+        store = CallStore(tmp_path / f"k10_{idx}")
+        for call_idx in order:
+            cid, occ_at, emp = k10_inp["calls"][call_idx]
+            store.save(
+                str(cid),
+                {
+                    "status": "completed",
+                    "agent_id": k10_inp["agent_id"],
+                    "assignment_status": "verified",
+                    "assignment_source": "operator_manual",
+                    "occurred_at": str(occ_at),
+                    "report": {
+                        **_make_perf_report_obj(float(emp), []).to_dict(),
+                    },
+                },
+                allow_verified_create=True,
+            )
+        recs = store.iter_all()
+        full = aggregate_agent_history(recs, agent_id=k10_inp["agent_id"])
+        k10_trends.append(full["trend_empathy"])
+        if idx == 0:
+            filtered = aggregate_agent_history(
+                recs,
+                agent_id=k10_inp["agent_id"],
+                from_ts=k10_inp["from"],
+                to_ts=k10_inp["to"],
+            )
+            filtered_ids = filtered["included_call_ids"]
+
+    assert k10_trends == ["improving", "improving"]
+    assert filtered_ids == k10["expect"]["filtered_ids"]
+
+    k18 = get_case_by_id("K18")
+    k18_inp = k18["input"]
+    store18 = CallStore(tmp_path / "k18")
+    for cid, agent_id, status in k18_inp["assignments"]:
+        source = (
+            "operator_manual"
+            if status == "verified"
+            else ("unverified_hint" if status == "unverified" else "none")
+        )
+        store18.save(
+            str(cid),
+            {
+                "status": "completed",
+                "agent_id": agent_id,
+                "assignment_status": status,
+                "assignment_source": source,
+                "occurred_at": "2026-03-01T10:00:00Z",
+                "report": _make_perf_report_obj(0.8, []).to_dict(),
+            },
+            allow_verified_create=True,
+        )
+    hist18 = aggregate_agent_history(store18.iter_all(), agent_id=k18_inp["agent_id"])
+    assert hist18["included_call_ids"] == k18["expect"]["included"]
+    assert hist18["excluded_individual_call_ids"] == k18["expect"]["individual_excluded"]

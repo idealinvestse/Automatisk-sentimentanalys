@@ -329,6 +329,17 @@ async def transcribe(req: TranscribeRequest, request: Request) -> TranscribeResp
                 original_filename=req.original_filename,
                 audio_path=req.audio_path,
                 route="transcribe",
+                agent_id=req.agent_id,
+                assignment_status=req.assignment_status,
+                assignment_source=req.assignment_source,
+                agent_intervals=(
+                    [iv.model_dump() for iv in req.agent_intervals]
+                    if req.agent_intervals is not None
+                    else None
+                ),
+                occurred_at=req.occurred_at,
+                call_type=req.call_type,
+                cache=getattr(request.app.state, "cache", None),
             )
             hub.done(job_id=job_id, ok=1, failed=0)
             if job_id:
@@ -339,6 +350,12 @@ async def transcribe(req: TranscribeRequest, request: Request) -> TranscribeResp
                 partial_analysis=partial_snapshot,
                 customer=customer_ref(customer),
                 call_id=persisted.get("id"),
+                agent_id=persisted.get("agent_id"),
+                assignment_status=persisted.get("assignment_status"),
+                assignment_source=persisted.get("assignment_source"),
+                occurred_at=persisted.get("occurred_at"),
+                call_type=persisted.get("call_type"),
+                revision=persisted.get("revision"),
             )
         except asyncio.CancelledError:
             hub.log(job_id=job_id, level="WARNING", msg="Avbruten", file=fname)
@@ -360,6 +377,17 @@ async def transcribe(req: TranscribeRequest, request: Request) -> TranscribeResp
                     audio_path=req.audio_path,
                     route="transcribe",
                     fail_reason=fail_reason_from_exc(err),
+                    agent_id=req.agent_id,
+                    assignment_status=req.assignment_status,
+                    assignment_source=req.assignment_source,
+                    agent_intervals=(
+                        [iv.model_dump() for iv in req.agent_intervals]
+                        if req.agent_intervals is not None
+                        else None
+                    ),
+                    occurred_at=req.occurred_at,
+                    call_type=req.call_type,
+                    cache=getattr(request.app.state, "cache", None),
                 )
             except Exception:
                 logger.exception("Failed to persist transcribe failure provenance")

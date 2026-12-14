@@ -49,6 +49,7 @@ test-api:  ## Run API tests with coverage (≥90% on src/api)
 	python -m pytest \
 		tests/test_api_smoke.py \
 		tests/test_api.py \
+		tests/test_agent_history_api.py \
 		tests/test_api_coverage.py \
 		tests/test_api_services.py \
 		tests/test_api_security.py \

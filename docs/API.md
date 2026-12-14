@@ -151,9 +151,10 @@ Transcription endpoints accept `provider`, `cloud_fallback_local`, `diarize`, an
 |--------|------|---------|
 | GET | `/calls` | List saved analyzed calls (newest first, `limit` 1–500) |
 | GET | `/calls/{id}` | Fetch one saved call (**404** if missing) |
-| POST | `/calls` | Create or update (`id` in body) |
-| PUT | `/calls/{id}` | Create or update; path `id` must match `body.id` (**422** on mismatch) |
-| DELETE | `/calls/{id}` | Delete (**404** if missing) |
+| POST | `/calls` | Create or update (`id` in body); cannot self-verify or overwrite verified agent attribution |
+| PUT | `/calls/{id}` | Create or update; path `id` must match `body.id` (**422** on mismatch); preserves verified agent attribution |
+| PATCH | `/calls/{id}/assignment` | Server-controlled operator assignment (`agent_id`, `assignment_status`, `assignment_source`, `agent_intervals`, `occurred_at`, `call_type`, `assigned_by`, `expected_revision`; **409** on stale revision) |
+| DELETE | `/calls/{id}` | Delete (**404** if missing) and invalidate affected agent history caches |
 
 ### LLM profiles
 
@@ -167,7 +168,8 @@ Transcription endpoints accept `provider`, `cloud_fallback_local`, `diarize`, an
 
 | Method | Path | Purpose |
 |--------|------|---------|
-| POST | `/agent_performance/{agent_id}` | Cached agent metrics (`cached` reflects real cache hit) |
+| POST | `/agent_performance/{agent_id}` | Submitted-selection aggregate metrics (`verified_history=false`, explicit `selection_warning`) |
+| GET | `/agents/{agent_id}/performance` | Chronological, verified server history (`from`/`to` half-open UTC `[from, to)`, `call_type`, `customer_id`; reads stored reports with zero LLM calls) |
 | POST | `/search/semantic` | Hybrid semantic search over calls |
 | POST | `/insights/hot_topics` | Hot topics / trends |
 | POST | `/qa/score` | QA / compliance scoring |

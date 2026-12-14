@@ -7,10 +7,11 @@ import logging
 from types import SimpleNamespace
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 
 from ...alerting import AlertEngine
-from ...caching import AggregateCache
+from ...caching import AggregateCache, precompute_server_agent_history
+from ...core.call_identity import normalize_call_type, parse_aware_timestamp_utc, validate_agent_id
 from ...core.serialization import utc_now_iso
 from ...customers import CustomerContext
 from ...pipeline import CallAnalysisPipeline
@@ -32,6 +33,7 @@ from ..dependencies import (
 from ..helpers import apply_customer_policy, apply_llm_ceiling, resolve_customer_or_422
 from ..router_errors import run_route
 from ..schemas import (
+    AgentHistoryPerformanceResponse,
     AgentPerformanceRequest,
     AgentPerformanceResponse,
     AlertsRequest,
@@ -161,12 +163,24 @@ async def analyze_pipeline(
             customer=customer,
             original_filename=req.original_filename,
             route="analyze_pipeline",
+            agent_id=req.agent_id,
+            assignment_status=req.assignment_status,
+            assignment_source=req.assignment_source,
+            agent_intervals=(
+                [iv.model_dump() for iv in req.agent_intervals]
+                if req.agent_intervals is not None
+                else None
+            ),
+            occurred_at=req.occurred_at,
+            call_type=req.call_type,
+            cache=cache,
         )
         return _report_to_pipeline_response(
             report,
             customer=customer,
             call_id=stored.get("id"),
             persisted=True,
+            stored=stored,
         )
 
     return await run_route("analyze_pipeline", _do)
@@ -221,19 +235,30 @@ async def create_analysis_job(
     # payloads on the same Idempotency-Key return 409 Conflict.
     transcript_payload = {"segments": redacted_segments}
     input_fp = content_fingerprint(transcript_payload)
-    request_fp = content_fingerprint(
-        {
-            "segments": redacted_segments,
-            "profile": policy.analyzer_profile,
-            "selected_analyzers": req.selected_analyzers,
-            "sentiment_model": req.sentiment_model,
-            "use_mistral_llm": req.use_mistral_llm,
-            "llm_model": req.llm_model,
-            "deep_analysis": req.deep_analysis,
-            "original_filename": req.original_filename,
-            "call_id": req.call_id,
-        }
-    )
+    request_fp_data: dict[str, Any] = {
+        "segments": redacted_segments,
+        "profile": policy.analyzer_profile,
+        "selected_analyzers": req.selected_analyzers,
+        "sentiment_model": req.sentiment_model,
+        "use_mistral_llm": req.use_mistral_llm,
+        "llm_model": req.llm_model,
+        "deep_analysis": req.deep_analysis,
+        "original_filename": req.original_filename,
+        "call_id": req.call_id,
+    }
+    if req.agent_id is not None:
+        request_fp_data["agent_id"] = req.agent_id
+    if req.assignment_status is not None:
+        request_fp_data["assignment_status"] = req.assignment_status
+    if req.assignment_source is not None:
+        request_fp_data["assignment_source"] = req.assignment_source
+    if req.agent_intervals is not None:
+        request_fp_data["agent_intervals"] = [iv.model_dump() for iv in req.agent_intervals]
+    if req.occurred_at is not None:
+        request_fp_data["occurred_at"] = req.occurred_at
+    if req.call_type is not None:
+        request_fp_data["call_type"] = req.call_type
+    request_fp = content_fingerprint(request_fp_data)
     call_key = call_idempotency_key(
         policy.customer_id,
         req.original_filename or "",
@@ -301,8 +326,29 @@ async def create_analysis_job(
             customer=customer,
             original_filename=req.original_filename,
             route="analysis_jobs",
+            agent_id=req.agent_id,
+            assignment_status=req.assignment_status,
+            assignment_source=req.assignment_source,
+            agent_intervals=(
+                [iv.model_dump() for iv in req.agent_intervals]
+                if req.agent_intervals is not None
+                else None
+            ),
+            occurred_at=req.occurred_at,
+            call_type=req.call_type,
+            cache=cache,
         )
-        return {**result_dict, "call_id": stored.get("id"), "persisted": True}
+        return {
+            **result_dict,
+            "call_id": stored.get("id"),
+            "persisted": True,
+            "agent_id": stored.get("agent_id"),
+            "assignment_status": stored.get("assignment_status"),
+            "assignment_source": stored.get("assignment_source"),
+            "occurred_at": stored.get("occurred_at"),
+            "call_type": stored.get("call_type"),
+            "revision": stored.get("revision"),
+        }
 
     try:
         # AUD-11: queue admission (reservation) happens BEFORE any call
@@ -331,6 +377,17 @@ async def create_analysis_job(
         customer=customer,
         original_filename=req.original_filename,
         route="analysis_jobs",
+        agent_id=req.agent_id,
+        assignment_status=req.assignment_status,
+        assignment_source=req.assignment_source,
+        agent_intervals=(
+            [iv.model_dump() for iv in req.agent_intervals]
+            if req.agent_intervals is not None
+            else None
+        ),
+        occurred_at=req.occurred_at,
+        call_type=req.call_type,
+        cache=cache,
     )
     return AnalysisJobStatusResponse(**job.to_dict())
 
@@ -401,6 +458,7 @@ def _report_to_pipeline_response(
     customer: CustomerContext | None = None,
     call_id: str | None = None,
     persisted: bool = False,
+    stored: dict[str, Any] | None = None,
 ) -> PipelineResponse:
     from ..degradation import collect_degraded_reasons
 
@@ -424,6 +482,12 @@ def _report_to_pipeline_response(
         customer=customer_ref(customer),
         call_id=call_id,
         persisted=persisted,
+        agent_id=stored.get("agent_id") if stored else None,
+        assignment_status=stored.get("assignment_status") if stored else None,
+        assignment_source=stored.get("assignment_source") if stored else None,
+        occurred_at=stored.get("occurred_at") if stored else None,
+        call_type=stored.get("call_type") if stored else None,
+        revision=stored.get("revision") if stored else None,
     )
 
 
@@ -583,10 +647,58 @@ async def get_agent_performance(
             agent_id=agent_id,
             metrics=metrics,
             cached=cached,
+            selection_source="submitted_selection",
+            verified_history=False,
+            selection_warning="submitted_selection_not_verified_history",
             timestamp=utc_now_iso(),
         )
 
     return await run_route("agent_performance", _do)
+
+
+@router.get("/agents/{agent_id}/performance", response_model=AgentHistoryPerformanceResponse)
+async def get_agent_history_performance(
+    agent_id: str,
+    request: Request,
+    cache: Annotated[AggregateCache, Depends(get_cache)],
+    from_ts: Annotated[str | None, Query(alias="from")] = None,
+    to_ts: Annotated[str | None, Query(alias="to")] = None,
+    call_type: Annotated[str | None, Query()] = None,
+    customer_id: Annotated[str | None, Query()] = None,
+) -> AgentHistoryPerformanceResponse:
+    """Return verified chronological agent performance history from persisted calls."""
+    try:
+        validated_agent = validate_agent_id(agent_id)
+        if validated_agent is None:
+            raise ValueError("agent_id is required")
+        from_utc = parse_aware_timestamp_utc(from_ts)
+        to_utc = parse_aware_timestamp_utc(to_ts)
+        if from_utc is not None and to_utc is not None and from_utc >= to_utc:
+            raise ValueError("from timestamp must be earlier than to timestamp")
+        norm_call_type = normalize_call_type(call_type)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    records = get_call_store(request).iter_all()
+    history = dict(
+        await asyncio.to_thread(
+            precompute_server_agent_history,
+            records,
+            agent_id=validated_agent,
+            cache=cache,
+            from_ts=from_utc.isoformat() if from_utc is not None else None,
+            to_ts=to_utc.isoformat() if to_utc is not None else None,
+            customer_id=customer_id,
+            call_type=norm_call_type,
+        )
+    )
+    cached = bool(history.pop("cache_hit", False))
+    history.pop("computed_at", None)
+    return AgentHistoryPerformanceResponse(
+        **history,
+        cached=cached,
+        timestamp=utc_now_iso(),
+    )
 
 
 @router.post("/search/semantic", response_model=SemanticSearchResponse)

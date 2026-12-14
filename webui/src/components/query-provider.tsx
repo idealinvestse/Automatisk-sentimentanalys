@@ -23,6 +23,7 @@ export function QueryProvider({ children }: { children: React.ReactNode }) {
   React.useEffect(() => {
     if (callsRevision === 0) return;
     void client.invalidateQueries({ queryKey: ["agent_performance"] });
+    void client.invalidateQueries({ queryKey: ["agent_history_performance"] });
     void client.invalidateQueries({ queryKey: ["hot_topics"] });
   }, [callsRevision, client]);
 

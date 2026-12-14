@@ -22,7 +22,11 @@ export default defineConfig({
     },
   ],
   webServer: {
-    command: "npm run dev",
+    // Clear stale production build output from `npm run build` before starting
+    // Next 16 Turbopack `next dev` (otherwise dynamic routes like /calls/[id] can panic).
+    // Only runs when Playwright starts a fresh server (respects reuseExistingServer).
+    command:
+      "node -e \"require('fs').rmSync('.next', { recursive: true, force: true })\" && npm run dev",
     url: "http://localhost:3000",
     reuseExistingServer: !process.env.CI,
     timeout: 120_000,

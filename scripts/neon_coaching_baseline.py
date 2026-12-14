@@ -18,11 +18,12 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from src.agent_performance import (  # noqa: E402
-    aggregate_agent_performance,
+    aggregate_agent_history,
     compute_call_agent_performance,
 )
 from src.analysis.active_listening import ActiveListeningBehaviorAnalyzer  # noqa: E402
 from src.analysis.resolution_probability import ResolutionProbabilityPredictor  # noqa: E402
+from src.api.call_store import CallStore  # noqa: E402
 from src.caching import AggregateCache, precompute_agent_aggregates  # noqa: E402
 from src.compliance_qa import QAScorer, score_call_with_default_scorecard  # noqa: E402
 from src.core.models import AnalysisContext, Segment  # noqa: E402
@@ -163,49 +164,105 @@ def _evaluate_cache_case(case: dict[str, Any]) -> dict[str, Any]:
 
 def _evaluate_timeseries_case(case: dict[str, Any]) -> dict[str, Any]:
     inp = case["input"]
+    expect = case["expect"]
     calls = inp["calls"]
     orders = inp["orders"]
-    reports_by_idx = {
-        idx: _make_perf_report(float(emp)) for idx, (_cid, _ts, emp) in enumerate(calls)
-    }
+    agent_id = str(inp["agent_id"])
     trends: list[str] = []
-    for order in orders:
-        ordered_perfs = []
-        from src.llm.schemas import CallAgentPerformance
+    filtered_ids: list[str] = []
 
-        for idx in order:
-            ordered_perfs.append(
-                CallAgentPerformance.model_validate(reports_by_idx[idx]["agent_performance"])
-            )
-        agg = aggregate_agent_performance(ordered_perfs, agent_id=str(inp["agent_id"]))
-        trends.append(str(agg.get("trend_empathy")))
-    same_trend = len(set(trends)) == 1
+    for order_idx, order in enumerate(orders):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = CallStore(Path(tmpdir))
+            for idx in order:
+                cid, occ_at, emp = calls[idx]
+                store.save(
+                    str(cid),
+                    {
+                        "status": "completed",
+                        "agent_id": agent_id,
+                        "assignment_status": "verified",
+                        "assignment_source": "operator_manual",
+                        "occurred_at": str(occ_at),
+                        "report": _make_perf_report(float(emp)),
+                    },
+                    allow_verified_create=True,
+                )
+            records = store.iter_all()
+            full_hist = aggregate_agent_history(records, agent_id=agent_id)
+            trends.append(str(full_hist["trend_empathy"]))
+            if order_idx == 0:
+                filtered_hist = aggregate_agent_history(
+                    records,
+                    agent_id=agent_id,
+                    from_ts=inp["from"],
+                    to_ts=inp["to"],
+                )
+                filtered_ids = list(filtered_hist["included_call_ids"])
+
+    same_trend = len(set(trends)) == 1 and trends[0] == "improving"
     gaps: list[str] = []
     if not same_trend:
         gaps.append("trend_depends_on_input_order")
-    gaps.append("utc_half_open_range_not_implemented_in_v1_aggregates")
+    if filtered_ids != list(expect["filtered_ids"]):
+        gaps.append("utc_half_open_range_mismatch")
     return {
         "id": case["id"],
         "group": "timeseries",
         "audit": case.get("audit", []),
-        "status": "gap_open",
+        "status": "pass" if not gaps else "gap_open",
         "gaps": gaps,
         "observed": {
             "trends_by_order": trends,
             "same_full_period_trend": same_trend,
+            "filtered_ids": filtered_ids,
         },
     }
 
 
 def _evaluate_assignment_case(case: dict[str, Any]) -> dict[str, Any]:
+    inp = case["input"]
+    expect = case["expect"]
+    agent_id = str(inp["agent_id"])
+    with tempfile.TemporaryDirectory() as tmpdir:
+        store = CallStore(Path(tmpdir))
+        for cid, assigned_agent, status in inp.get("assignments", []):
+            source = (
+                "operator_manual"
+                if status == "verified"
+                else ("unverified_hint" if status == "unverified" else "none")
+            )
+            store.save(
+                str(cid),
+                {
+                    "status": "completed",
+                    "agent_id": assigned_agent,
+                    "assignment_status": status,
+                    "assignment_source": source,
+                    "occurred_at": "2026-03-01T10:00:00Z",
+                    "report": _make_perf_report(0.8),
+                },
+                allow_verified_create=True,
+            )
+        hist = aggregate_agent_history(store.iter_all(), agent_id=agent_id)
+
+    included = list(hist["included_call_ids"])
+    individual_excluded = list(hist["excluded_individual_call_ids"])
+    gaps: list[str] = []
+    if included != list(expect["included"]):
+        gaps.append("server_attribution_included_mismatch")
+    if individual_excluded != list(expect["individual_excluded"]):
+        gaps.append("server_attribution_excluded_mismatch")
     return {
         "id": case["id"],
         "group": "assignments",
         "audit": case.get("audit", []),
-        "status": "gap_open",
-        "gaps": ["server_controlled_agent_assignment_not_implemented_yet"],
+        "status": "pass" if not gaps else "gap_open",
+        "gaps": gaps,
         "observed": {
-            "assignment_count": len(case["input"].get("assignments", [])),
+            "assignment_count": len(inp.get("assignments", [])),
+            "included": included,
+            "individual_excluded": individual_excluded,
         },
     }
 

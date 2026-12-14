@@ -7,6 +7,13 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from ...core.call_identity import (
+    VERIFIED_ASSIGNMENT_SOURCES,
+    intervals_have_reliable_boundaries,
+    normalize_call_type,
+    parse_aware_timestamp_utc,
+    validate_agent_id,
+)
 from ..path_validation import (
     validate_audio_path,
     validate_batch_audio_input,
@@ -99,12 +106,155 @@ class AnalyzeResponse(BaseModel):
     results: list[Any]
 
 
+class AgentIntervalModel(BaseModel):
+    """Attributed agent time interval within a call."""
+
+    agent_id: str
+    start_s: float | None = Field(None, ge=0.0)
+    end_s: float | None = Field(None, ge=0.0)
+    assignment_status: Literal["verified", "unverified"] = "unverified"
+    assignment_source: Literal[
+        "none",
+        "operator_manual",
+        "metadata_import",
+        "cti_import",
+        "filename_rule",
+        "unverified_hint",
+    ] = "operator_manual"
+    boundaries_reliable: bool = True
+
+    @field_validator("agent_id")
+    @classmethod
+    def _validate_interval_agent_id(cls, v: str) -> str:
+        validated = validate_agent_id(v)
+        if validated is None:
+            raise ValueError("agent_id is required")
+        return validated
+
+
+class _CallAttributionInputMixin(BaseModel):
+    """Optional server-controlled attribution, occurrence timestamp, and call type inputs."""
+
+    agent_id: str | None = Field(None, description="Canonical agent identifier")
+    assignment_status: (
+        Literal["verified", "unverified", "unknown", "multi_agent_ambiguous"] | None
+    ) = None
+    assignment_source: (
+        Literal[
+            "none",
+            "operator_manual",
+            "metadata_import",
+            "cti_import",
+            "filename_rule",
+            "unverified_hint",
+        ]
+        | None
+    ) = None
+    agent_intervals: list[AgentIntervalModel] | None = None
+    occurred_at: str | None = Field(
+        None, description="Timezone-aware ISO-8601 call occurrence timestamp"
+    )
+    call_type: str | None = Field(None, description="Comparable call/case type slug")
+
+    @field_validator("agent_id")
+    @classmethod
+    def _validate_optional_agent_id(cls, v: str | None) -> str | None:
+        return validate_agent_id(v)
+
+    @field_validator("occurred_at")
+    @classmethod
+    def _validate_optional_occurred_at(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        parsed = parse_aware_timestamp_utc(v)
+        assert parsed is not None
+        return parsed.isoformat()
+
+    @field_validator("call_type")
+    @classmethod
+    def _validate_optional_call_type(cls, v: str | None) -> str | None:
+        return normalize_call_type(v)
+
+    @model_validator(mode="after")
+    def _validate_attribution_consistency(self) -> _CallAttributionInputMixin:
+        intervals = self.agent_intervals or []
+        distinct_agents = {iv.agent_id for iv in intervals}
+        if (
+            len(distinct_agents) == 1
+            and self.agent_id is not None
+            and self.agent_id not in distinct_agents
+        ):
+            raise ValueError("Top-level agent_id conflicts with agent_intervals")
+        if self.assignment_status == "verified":
+            if self.agent_id is None and not intervals:
+                raise ValueError("Verified assignment requires agent_id or agent_intervals")
+            if (
+                self.assignment_source is not None
+                and self.assignment_source not in VERIFIED_ASSIGNMENT_SOURCES
+            ):
+                raise ValueError(
+                    f"Verified assignment requires a verified assignment_source, got {self.assignment_source!r}"
+                )
+        if (
+            self.assignment_status == "verified"
+            and len(distinct_agents) > 1
+            and not intervals_have_reliable_boundaries([iv.model_dump() for iv in intervals])
+        ):
+            raise ValueError(
+                "Multi-agent intervals without reliable non-overlapping boundaries cannot be verified"
+            )
+        return self
+
+
+class CallAssignmentRequest(BaseModel):
+    """Operator update payload for PATCH /calls/{call_id}/assignment."""
+
+    agent_id: str | None = Field(None, description="Canonical agent identifier")
+    assignment_status: Literal["verified", "unverified", "unknown", "multi_agent_ambiguous"] = (
+        "verified"
+    )
+    assignment_source: Literal[
+        "none",
+        "operator_manual",
+        "metadata_import",
+        "cti_import",
+        "filename_rule",
+        "unverified_hint",
+    ] = "operator_manual"
+    agent_intervals: list[AgentIntervalModel] | None = None
+    occurred_at: str | None = Field(
+        None, description="Timezone-aware ISO-8601 call occurrence timestamp"
+    )
+    call_type: str | None = Field(None, description="Comparable call/case type slug")
+    assigned_by: str = Field("operator", min_length=1, max_length=64)
+    expected_revision: int | None = Field(None, ge=1)
+
+    @field_validator("agent_id")
+    @classmethod
+    def _validate_assignment_agent_id(cls, v: str | None) -> str | None:
+        return validate_agent_id(v)
+
+    @field_validator("occurred_at")
+    @classmethod
+    def _validate_assignment_occurred_at(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        parsed = parse_aware_timestamp_utc(v)
+        assert parsed is not None
+        return parsed.isoformat()
+
+    @field_validator("call_type")
+    @classmethod
+    def _validate_assignment_call_type(cls, v: str | None) -> str | None:
+        return normalize_call_type(v)
+
+
 # ---------------------------------------------------------------------------
 # /transcribe
 # ---------------------------------------------------------------------------
 
 
-class TranscribeRequest(AsrParamsMixin):
+class TranscribeRequest(AsrParamsMixin, _CallAttributionInputMixin):
     audio_path: str = Field(..., description="Path to audio file accessible by the server")
     original_filename: str | None = Field(
         None,
@@ -140,6 +290,12 @@ class TranscribeResponse(BaseModel):
     call_id: str | None = Field(
         None, description="Server-issued call identity for persisted artifacts"
     )
+    agent_id: str | None = Field(None, description="Server-controlled attributed agent id")
+    assignment_status: str | None = Field(None, description="Server-controlled assignment status")
+    assignment_source: str | None = Field(None, description="Server-controlled assignment source")
+    occurred_at: str | None = Field(None, description="UTC ISO-8601 call occurrence timestamp")
+    call_type: str | None = Field(None, description="Normalized call/case type")
+    revision: int | None = Field(None, description="Server call record revision")
 
 
 class TranscribeJobStatus(BaseModel):
@@ -454,7 +610,7 @@ class ScanProcessResponse(BaseModel):
 # ---------------------------------------------------------------------------
 
 
-class PipelineRequest(BaseModel):
+class PipelineRequest(_CallAttributionInputMixin):
     """Request for the full call analysis pipeline."""
 
     segments: list[dict[str, Any]] = Field(
@@ -524,7 +680,7 @@ class PipelineRequest(BaseModel):
         return v
 
 
-class AnalysisJobRequest(BaseModel):
+class AnalysisJobRequest(_CallAttributionInputMixin):
     """Long-running post-transcription analysis submitted to the bounded local queue."""
 
     segments: list[dict[str, Any]]
@@ -971,6 +1127,12 @@ class PipelineResponse(BaseModel):
     persisted: bool = Field(
         False, description="True when report + customer metadata were written to the call store"
     )
+    agent_id: str | None = Field(None, description="Server-controlled attributed agent id")
+    assignment_status: str | None = Field(None, description="Server-controlled assignment status")
+    assignment_source: str | None = Field(None, description="Server-controlled assignment source")
+    occurred_at: str | None = Field(None, description="UTC ISO-8601 call occurrence timestamp")
+    call_type: str | None = Field(None, description="Normalized call/case type")
+    revision: int | None = Field(None, description="Server call record revision")
 
 
 class PipelineCompareRequest(BaseModel):
@@ -1230,6 +1392,37 @@ class AgentPerformanceRequest(Fas4LlmFlags):
 class AgentPerformanceResponse(BaseModel):
     agent_id: str
     metrics: dict[str, Any]
+    cached: bool = False
+    selection_source: Literal["submitted_selection"] = "submitted_selection"
+    verified_history: bool = False
+    selection_warning: str | None = "submitted_selection_not_verified_history"
+    timestamp: str
+
+
+class AgentHistoryPerformanceResponse(BaseModel):
+    """Chronological, server-attributed performance rollup from persisted call history."""
+
+    agent_id: str
+    selection_source: Literal["server_history"] = "server_history"
+    verified_history: Literal[True] = True
+    customer_id: str | None = None
+    call_type: str | None = None
+    time_range: dict[str, Any]
+    call_count: int
+    included_count: int
+    included_call_ids: list[str]
+    excluded_count: int
+    excluded_by_reason: dict[str, int]
+    excluded_individual_call_ids: list[str]
+    averages: dict[str, float | None]
+    observations: dict[str, int]
+    denominators: dict[str, int]
+    total_compliance_flags: int
+    avg_flags_per_call: float | None = None
+    trend_empathy: str
+    trend_reason: str | None = None
+    by_call_type: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    method_version: str
     cached: bool = False
     timestamp: str
 

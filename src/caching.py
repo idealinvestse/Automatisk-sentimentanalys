@@ -42,7 +42,7 @@ from typing import Any, cast
 logger = logging.getLogger(__name__)
 
 AGGREGATE_CACHE_VERSION = "v2"
-DEFAULT_AGENT_METHOD_VERSION = "agent_agg_v2"
+DEFAULT_AGENT_METHOD_VERSION = "agent_agg_v3"
 DEFAULT_HOT_TOPICS_METHOD_VERSION = "hot_topics_v1"
 _TRANSIENT_REPORT_KEYS = frozenset({"processing_time_s", "computed_at", "_cache_key"})
 
@@ -102,6 +102,10 @@ def _extract_report_identity(report: Any) -> dict[str, Any]:
         "occurred_at",
         "customer_id",
         "agent_id",
+        "assignment_status",
+        "assignment_source",
+        "call_type",
+        "agent_intervals",
     )
     identity: dict[str, Any] = {}
     for key in identity_keys:
@@ -396,14 +400,119 @@ def precompute_agent_aggregates(
 
     def compute() -> dict[str, Any]:
         perfs: list[CallAgentPerformance] = []
+        meta_rows: list[dict[str, Any]] = []
+        has_meta = False
         for r in reports:
             ap = _extract_agent_perf_payload(r)
             if ap is not None:
                 perfs.append(CallAgentPerformance.model_validate(ap))
+                ident = _extract_report_identity(r)
+                if any(
+                    ident.get(k) is not None
+                    for k in ("call_id", "id", "occurred_at", "call_type", "revision")
+                ):
+                    has_meta = True
+                meta_rows.append(
+                    {
+                        "call_id": ident.get("call_id") or ident.get("id"),
+                        "occurred_at": ident.get("occurred_at"),
+                        "call_type": ident.get("call_type"),
+                        "revision": ident.get("revision"),
+                        "updated_at": ident.get("updated_at"),
+                    }
+                )
 
         if agent_id and perfs:
-            return aggregate_agent_performance(perfs, agent_id=agent_id)
+            return aggregate_agent_performance(
+                perfs,
+                agent_id=agent_id,
+                call_metadata=meta_rows if has_meta else None,
+            )
         return aggregate_team_performance(perfs)
+
+    if cache:
+        return precompute_and_cache(cache, key, compute, force_refresh=reanalyze)
+    return compute()
+
+
+def _record_fingerprint_for_history(record: dict[str, Any]) -> dict[str, Any]:
+    report = record.get("report")
+    results = report.get("results") if isinstance(report, dict) else None
+    ap = (
+        results.get("agent_performance")
+        if isinstance(results, dict)
+        else (report.get("agent_performance") if isinstance(report, dict) else None)
+    )
+    qa = results.get("qa") if isinstance(results, dict) else None
+    return {
+        "id": record.get("id") or record.get("call_id"),
+        "revision": record.get("revision"),
+        "updated_at": record.get("updated_at"),
+        "status": record.get("status"),
+        "customer_id": record.get("customer_id"),
+        "agent_id": record.get("agent_id"),
+        "assignment_status": record.get("assignment_status"),
+        "assignment_source": record.get("assignment_source"),
+        "agent_intervals": record.get("agent_intervals"),
+        "occurred_at": record.get("occurred_at"),
+        "call_type": record.get("call_type"),
+        "ap_hash": _sha256_canonical(ap) if ap is not None else None,
+        "qa_hash": _sha256_canonical(qa) if qa is not None else None,
+    }
+
+
+def precompute_server_agent_history(
+    records: list[dict[str, Any]],
+    *,
+    agent_id: str,
+    cache: AggregateCache | None = None,
+    from_ts: str | None = None,
+    to_ts: str | None = None,
+    customer_id: str | None = None,
+    call_type: str | None = None,
+    method_version: str = DEFAULT_AGENT_METHOD_VERSION,
+    reanalyze: bool = False,
+) -> dict[str, Any]:
+    """Compute or return cached verified agent history from stored CallStore records."""
+    from .agent_performance import aggregate_agent_history
+    from .core.call_identity import normalize_call_type, parse_aware_timestamp_utc
+
+    from_utc = parse_aware_timestamp_utc(from_ts)
+    to_utc = parse_aware_timestamp_utc(to_ts)
+    norm_type = normalize_call_type(call_type)
+
+    summaries = sorted(
+        (_record_fingerprint_for_history(r) for r in records if isinstance(r, dict)),
+        key=lambda item: (
+            str(item.get("id") or ""),
+            int(item.get("revision") or 0),
+            str(item.get("updated_at") or ""),
+        ),
+    )
+    material = {
+        "version": AGGREGATE_CACHE_VERSION,
+        "kind": "server_agent_history",
+        "agent_id": agent_id,
+        "from_utc": from_utc.isoformat() if from_utc is not None else None,
+        "to_utc": to_utc.isoformat() if to_utc is not None else None,
+        "customer_id": customer_id,
+        "call_type": norm_type,
+        "method_version": method_version,
+        "record_count": len(summaries),
+        "records": summaries,
+    }
+    digest = _sha256_canonical(material)[:32]
+    key = f"agent:{agent_id}:{AGGREGATE_CACHE_VERSION}:{digest}"
+
+    def compute() -> dict[str, Any]:
+        return aggregate_agent_history(
+            records,
+            agent_id=agent_id,
+            from_ts=from_utc,
+            to_ts=to_utc,
+            customer_id=customer_id,
+            call_type=norm_type,
+        )
 
     if cache:
         return precompute_and_cache(cache, key, compute, force_refresh=reanalyze)

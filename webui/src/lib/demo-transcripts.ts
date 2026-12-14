@@ -16,6 +16,12 @@ export interface DemoSegment {
 
 export interface DemoTranscriptMeta {
   agent: string;
+  agent_id?: string | null;
+  assignment_status?: string | null;
+  assignment_source?: string | null;
+  occurred_at?: string | null;
+  call_type?: string | null;
+  revision?: number | null;
   customer?: string;
   customer_id?: string;
   duration_s: number;

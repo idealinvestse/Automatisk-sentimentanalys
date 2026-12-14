@@ -1110,6 +1110,118 @@
         }
       }
     },
+    "/agents/{agent_id}/performance": {
+      "get": {
+        "tags": [
+          "Pipeline"
+        ],
+        "summary": "Get Agent History Performance",
+        "description": "Return verified chronological agent performance history from persisted calls.",
+        "operationId": "get_agent_history_performance_agents__agent_id__performance_get",
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "agent_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Agent Id"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "From"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "To"
+            }
+          },
+          {
+            "name": "call_type",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Call Type"
+            }
+          },
+          {
+            "name": "customer_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Customer Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentHistoryPerformanceResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/search/semantic": {
       "post": {
         "tags": [
@@ -1353,7 +1465,7 @@
           "Calls"
         ],
         "summary": "Create Call",
-        "description": "Create or update a saved call.",
+        "description": "Create or update a saved call without self-verifying agent attribution.",
         "operationId": "create_call_calls_post",
         "security": [
           {
@@ -1450,7 +1562,7 @@
           "Calls"
         ],
         "summary": "Upsert Call",
-        "description": "Create or update a saved call (id in path must match body.id).",
+        "description": "Create or update a saved call without overwriting server-verified attribution.",
         "operationId": "upsert_call_calls__call_id__put",
         "security": [
           {
@@ -1535,6 +1647,66 @@
                   "type": "object",
                   "additionalProperties": true,
                   "title": "Response Delete Call Calls  Call Id  Delete"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/calls/{call_id}/assignment": {
+      "patch": {
+        "tags": [
+          "Calls"
+        ],
+        "summary": "Update Call Assignment",
+        "description": "Server-controlled operator assignment update with optimistic revision locking.",
+        "operationId": "update_call_assignment_calls__call_id__assignment_patch",
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "call_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Call Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CallAssignmentRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Update Call Assignment Calls  Call Id  Assignment Patch"
                 }
               }
             }
@@ -2093,6 +2265,250 @@
         "title": "ActiveListeningResult",
         "description": "Output from the `active_listening` analyzer."
       },
+      "AgentHistoryPerformanceResponse": {
+        "properties": {
+          "agent_id": {
+            "type": "string",
+            "title": "Agent Id"
+          },
+          "selection_source": {
+            "type": "string",
+            "const": "server_history",
+            "title": "Selection Source",
+            "default": "server_history"
+          },
+          "verified_history": {
+            "type": "boolean",
+            "const": true,
+            "title": "Verified History",
+            "default": true
+          },
+          "customer_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Customer Id"
+          },
+          "call_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Call Type"
+          },
+          "time_range": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Time Range"
+          },
+          "call_count": {
+            "type": "integer",
+            "title": "Call Count"
+          },
+          "included_count": {
+            "type": "integer",
+            "title": "Included Count"
+          },
+          "included_call_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Included Call Ids"
+          },
+          "excluded_count": {
+            "type": "integer",
+            "title": "Excluded Count"
+          },
+          "excluded_by_reason": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Excluded By Reason"
+          },
+          "excluded_individual_call_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Excluded Individual Call Ids"
+          },
+          "averages": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "object",
+            "title": "Averages"
+          },
+          "observations": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Observations"
+          },
+          "denominators": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Denominators"
+          },
+          "total_compliance_flags": {
+            "type": "integer",
+            "title": "Total Compliance Flags"
+          },
+          "avg_flags_per_call": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avg Flags Per Call"
+          },
+          "trend_empathy": {
+            "type": "string",
+            "title": "Trend Empathy"
+          },
+          "trend_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trend Reason"
+          },
+          "by_call_type": {
+            "additionalProperties": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "object",
+            "title": "By Call Type"
+          },
+          "method_version": {
+            "type": "string",
+            "title": "Method Version"
+          },
+          "cached": {
+            "type": "boolean",
+            "title": "Cached",
+            "default": false
+          },
+          "timestamp": {
+            "type": "string",
+            "title": "Timestamp"
+          }
+        },
+        "type": "object",
+        "required": [
+          "agent_id",
+          "time_range",
+          "call_count",
+          "included_count",
+          "included_call_ids",
+          "excluded_count",
+          "excluded_by_reason",
+          "excluded_individual_call_ids",
+          "averages",
+          "observations",
+          "denominators",
+          "total_compliance_flags",
+          "trend_empathy",
+          "method_version",
+          "timestamp"
+        ],
+        "title": "AgentHistoryPerformanceResponse",
+        "description": "Chronological, server-attributed performance rollup from persisted call history."
+      },
+      "AgentIntervalModel": {
+        "properties": {
+          "agent_id": {
+            "type": "string",
+            "title": "Agent Id"
+          },
+          "start_s": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start S"
+          },
+          "end_s": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End S"
+          },
+          "assignment_status": {
+            "type": "string",
+            "enum": [
+              "verified",
+              "unverified"
+            ],
+            "title": "Assignment Status",
+            "default": "unverified"
+          },
+          "assignment_source": {
+            "type": "string",
+            "enum": [
+              "none",
+              "operator_manual",
+              "metadata_import",
+              "cti_import",
+              "filename_rule",
+              "unverified_hint"
+            ],
+            "title": "Assignment Source",
+            "default": "operator_manual"
+          },
+          "boundaries_reliable": {
+            "type": "boolean",
+            "title": "Boundaries Reliable",
+            "default": true
+          }
+        },
+        "type": "object",
+        "required": [
+          "agent_id"
+        ],
+        "title": "AgentIntervalModel",
+        "description": "Attributed agent time interval within a call."
+      },
       "AgentPerformanceRequest": {
         "properties": {
           "reanalyze": {
@@ -2214,6 +2630,29 @@
             "type": "boolean",
             "title": "Cached",
             "default": false
+          },
+          "selection_source": {
+            "type": "string",
+            "const": "submitted_selection",
+            "title": "Selection Source",
+            "default": "submitted_selection"
+          },
+          "verified_history": {
+            "type": "boolean",
+            "title": "Verified History",
+            "default": false
+          },
+          "selection_warning": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Selection Warning",
+            "default": "submitted_selection_not_verified_history"
           },
           "timestamp": {
             "type": "string",
@@ -2379,6 +2818,92 @@
       },
       "AnalysisJobRequest": {
         "properties": {
+          "agent_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Id",
+            "description": "Canonical agent identifier"
+          },
+          "assignment_status": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "verified",
+                  "unverified",
+                  "unknown",
+                  "multi_agent_ambiguous"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assignment Status"
+          },
+          "assignment_source": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "none",
+                  "operator_manual",
+                  "metadata_import",
+                  "cti_import",
+                  "filename_rule",
+                  "unverified_hint"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assignment Source"
+          },
+          "agent_intervals": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/AgentIntervalModel"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Intervals"
+          },
+          "occurred_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Occurred At",
+            "description": "Timezone-aware ISO-8601 call occurrence timestamp"
+          },
+          "call_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Call Type",
+            "description": "Comparable call/case type slug"
+          },
           "segments": {
             "items": {
               "additionalProperties": true,
@@ -4026,6 +4551,106 @@
         ],
         "title": "Body_upload_audio_file_upload_post"
       },
+      "CallAssignmentRequest": {
+        "properties": {
+          "agent_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Id",
+            "description": "Canonical agent identifier"
+          },
+          "assignment_status": {
+            "type": "string",
+            "enum": [
+              "verified",
+              "unverified",
+              "unknown",
+              "multi_agent_ambiguous"
+            ],
+            "title": "Assignment Status",
+            "default": "verified"
+          },
+          "assignment_source": {
+            "type": "string",
+            "enum": [
+              "none",
+              "operator_manual",
+              "metadata_import",
+              "cti_import",
+              "filename_rule",
+              "unverified_hint"
+            ],
+            "title": "Assignment Source",
+            "default": "operator_manual"
+          },
+          "agent_intervals": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/AgentIntervalModel"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Intervals"
+          },
+          "occurred_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Occurred At",
+            "description": "Timezone-aware ISO-8601 call occurrence timestamp"
+          },
+          "call_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Call Type",
+            "description": "Comparable call/case type slug"
+          },
+          "assigned_by": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Assigned By",
+            "default": "operator"
+          },
+          "expected_revision": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Revision"
+          }
+        },
+        "type": "object",
+        "title": "CallAssignmentRequest",
+        "description": "Operator update payload for PATCH /calls/{call_id}/assignment."
+      },
       "CallListResponse": {
         "properties": {
           "calls": {
@@ -4111,6 +4736,76 @@
               }
             ],
             "title": "Status"
+          },
+          "occurred_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Occurred At"
+          },
+          "call_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Call Type"
+          },
+          "agent_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Id"
+          },
+          "assignment_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assignment Status"
+          },
+          "assignment_source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assignment Source"
+          },
+          "agent_intervals": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Intervals"
           }
         },
         "type": "object",
@@ -5278,6 +5973,92 @@
       },
       "PipelineRequest": {
         "properties": {
+          "agent_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Id",
+            "description": "Canonical agent identifier"
+          },
+          "assignment_status": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "verified",
+                  "unverified",
+                  "unknown",
+                  "multi_agent_ambiguous"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assignment Status"
+          },
+          "assignment_source": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "none",
+                  "operator_manual",
+                  "metadata_import",
+                  "cti_import",
+                  "filename_rule",
+                  "unverified_hint"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assignment Source"
+          },
+          "agent_intervals": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/AgentIntervalModel"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Intervals"
+          },
+          "occurred_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Occurred At",
+            "description": "Timezone-aware ISO-8601 call occurrence timestamp"
+          },
+          "call_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Call Type",
+            "description": "Comparable call/case type slug"
+          },
           "segments": {
             "items": {
               "additionalProperties": true,
@@ -5576,6 +6357,78 @@
             "title": "Persisted",
             "description": "True when report + customer metadata were written to the call store",
             "default": false
+          },
+          "agent_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Id",
+            "description": "Server-controlled attributed agent id"
+          },
+          "assignment_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assignment Status",
+            "description": "Server-controlled assignment status"
+          },
+          "assignment_source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assignment Source",
+            "description": "Server-controlled assignment source"
+          },
+          "occurred_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Occurred At",
+            "description": "UTC ISO-8601 call occurrence timestamp"
+          },
+          "call_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Call Type",
+            "description": "Normalized call/case type"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision",
+            "description": "Server call record revision"
           }
         },
         "type": "object",
@@ -6765,6 +7618,92 @@
       },
       "TranscribeRequest": {
         "properties": {
+          "agent_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Id",
+            "description": "Canonical agent identifier"
+          },
+          "assignment_status": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "verified",
+                  "unverified",
+                  "unknown",
+                  "multi_agent_ambiguous"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assignment Status"
+          },
+          "assignment_source": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "none",
+                  "operator_manual",
+                  "metadata_import",
+                  "cti_import",
+                  "filename_rule",
+                  "unverified_hint"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assignment Source"
+          },
+          "agent_intervals": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/AgentIntervalModel"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Intervals"
+          },
+          "occurred_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Occurred At",
+            "description": "Timezone-aware ISO-8601 call occurrence timestamp"
+          },
+          "call_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Call Type",
+            "description": "Comparable call/case type slug"
+          },
           "model": {
             "type": "string",
             "title": "Model",
@@ -6977,6 +7916,78 @@
             ],
             "title": "Call Id",
             "description": "Server-issued call identity for persisted artifacts"
+          },
+          "agent_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Id",
+            "description": "Server-controlled attributed agent id"
+          },
+          "assignment_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assignment Status",
+            "description": "Server-controlled assignment status"
+          },
+          "assignment_source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assignment Source",
+            "description": "Server-controlled assignment source"
+          },
+          "occurred_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Occurred At",
+            "description": "UTC ISO-8601 call occurrence timestamp"
+          },
+          "call_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Call Type",
+            "description": "Normalized call/case type"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision",
+            "description": "Server call record revision"
           }
         },
         "type": "object",

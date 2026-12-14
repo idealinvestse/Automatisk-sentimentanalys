@@ -471,6 +471,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/agents/{agent_id}/performance": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Agent History Performance
+         * @description Return verified chronological agent performance history from persisted calls.
+         */
+        get: operations["get_agent_history_performance_agents__agent_id__performance_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/search/semantic": {
         parameters: {
             query?: never;
@@ -566,7 +586,7 @@ export interface paths {
         put?: never;
         /**
          * Create Call
-         * @description Create or update a saved call.
+         * @description Create or update a saved call without self-verifying agent attribution.
          */
         post: operations["create_call_calls_post"];
         delete?: never;
@@ -589,7 +609,7 @@ export interface paths {
         get: operations["get_call_calls__call_id__get"];
         /**
          * Upsert Call
-         * @description Create or update a saved call (id in path must match body.id).
+         * @description Create or update a saved call without overwriting server-verified attribution.
          */
         put: operations["upsert_call_calls__call_id__put"];
         post?: never;
@@ -601,6 +621,26 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/calls/{call_id}/assignment": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Update Call Assignment
+         * @description Server-controlled operator assignment update with optimistic revision locking.
+         */
+        patch: operations["update_call_assignment_calls__call_id__assignment_patch"];
         trace?: never;
     };
     "/llm/analysis-profiles": {
@@ -849,6 +889,112 @@ export interface components {
             method_version?: string | null;
         };
         /**
+         * AgentHistoryPerformanceResponse
+         * @description Chronological, server-attributed performance rollup from persisted call history.
+         */
+        AgentHistoryPerformanceResponse: {
+            /** Agent Id */
+            agent_id: string;
+            /**
+             * Selection Source
+             * @default server_history
+             * @constant
+             */
+            selection_source: "server_history";
+            /**
+             * Verified History
+             * @default true
+             * @constant
+             */
+            verified_history: true;
+            /** Customer Id */
+            customer_id?: string | null;
+            /** Call Type */
+            call_type?: string | null;
+            /** Time Range */
+            time_range: {
+                [key: string]: unknown;
+            };
+            /** Call Count */
+            call_count: number;
+            /** Included Count */
+            included_count: number;
+            /** Included Call Ids */
+            included_call_ids: string[];
+            /** Excluded Count */
+            excluded_count: number;
+            /** Excluded By Reason */
+            excluded_by_reason: {
+                [key: string]: number;
+            };
+            /** Excluded Individual Call Ids */
+            excluded_individual_call_ids: string[];
+            /** Averages */
+            averages: {
+                [key: string]: number | null;
+            };
+            /** Observations */
+            observations: {
+                [key: string]: number;
+            };
+            /** Denominators */
+            denominators: {
+                [key: string]: number;
+            };
+            /** Total Compliance Flags */
+            total_compliance_flags: number;
+            /** Avg Flags Per Call */
+            avg_flags_per_call?: number | null;
+            /** Trend Empathy */
+            trend_empathy: string;
+            /** Trend Reason */
+            trend_reason?: string | null;
+            /** By Call Type */
+            by_call_type?: {
+                [key: string]: {
+                    [key: string]: unknown;
+                };
+            };
+            /** Method Version */
+            method_version: string;
+            /**
+             * Cached
+             * @default false
+             */
+            cached: boolean;
+            /** Timestamp */
+            timestamp: string;
+        };
+        /**
+         * AgentIntervalModel
+         * @description Attributed agent time interval within a call.
+         */
+        AgentIntervalModel: {
+            /** Agent Id */
+            agent_id: string;
+            /** Start S */
+            start_s?: number | null;
+            /** End S */
+            end_s?: number | null;
+            /**
+             * Assignment Status
+             * @default unverified
+             * @enum {string}
+             */
+            assignment_status: "verified" | "unverified";
+            /**
+             * Assignment Source
+             * @default operator_manual
+             * @enum {string}
+             */
+            assignment_source: "none" | "operator_manual" | "metadata_import" | "cti_import" | "filename_rule" | "unverified_hint";
+            /**
+             * Boundaries Reliable
+             * @default true
+             */
+            boundaries_reliable: boolean;
+        };
+        /**
          * AgentPerformanceRequest
          * @description Request for /agent_performance endpoint. Provide segments for one or more calls.
          */
@@ -935,6 +1081,22 @@ export interface components {
              * @default false
              */
             cached: boolean;
+            /**
+             * Selection Source
+             * @default submitted_selection
+             * @constant
+             */
+            selection_source: "submitted_selection";
+            /**
+             * Verified History
+             * @default false
+             */
+            verified_history: boolean;
+            /**
+             * Selection Warning
+             * @default submitted_selection_not_verified_history
+             */
+            selection_warning: string | null;
             /** Timestamp */
             timestamp: string;
         };
@@ -1023,6 +1185,27 @@ export interface components {
          * @description Long-running post-transcription analysis submitted to the bounded local queue.
          */
         AnalysisJobRequest: {
+            /**
+             * Agent Id
+             * @description Canonical agent identifier
+             */
+            agent_id?: string | null;
+            /** Assignment Status */
+            assignment_status?: ("verified" | "unverified" | "unknown" | "multi_agent_ambiguous") | null;
+            /** Assignment Source */
+            assignment_source?: ("none" | "operator_manual" | "metadata_import" | "cti_import" | "filename_rule" | "unverified_hint") | null;
+            /** Agent Intervals */
+            agent_intervals?: components["schemas"]["AgentIntervalModel"][] | null;
+            /**
+             * Occurred At
+             * @description Timezone-aware ISO-8601 call occurrence timestamp
+             */
+            occurred_at?: string | null;
+            /**
+             * Call Type
+             * @description Comparable call/case type slug
+             */
+            call_type?: string | null;
             /** Segments */
             segments: {
                 [key: string]: unknown;
@@ -1749,6 +1932,48 @@ export interface components {
              */
             file: string;
         };
+        /**
+         * CallAssignmentRequest
+         * @description Operator update payload for PATCH /calls/{call_id}/assignment.
+         */
+        CallAssignmentRequest: {
+            /**
+             * Agent Id
+             * @description Canonical agent identifier
+             */
+            agent_id?: string | null;
+            /**
+             * Assignment Status
+             * @default verified
+             * @enum {string}
+             */
+            assignment_status: "verified" | "unverified" | "unknown" | "multi_agent_ambiguous";
+            /**
+             * Assignment Source
+             * @default operator_manual
+             * @enum {string}
+             */
+            assignment_source: "none" | "operator_manual" | "metadata_import" | "cti_import" | "filename_rule" | "unverified_hint";
+            /** Agent Intervals */
+            agent_intervals?: components["schemas"]["AgentIntervalModel"][] | null;
+            /**
+             * Occurred At
+             * @description Timezone-aware ISO-8601 call occurrence timestamp
+             */
+            occurred_at?: string | null;
+            /**
+             * Call Type
+             * @description Comparable call/case type slug
+             */
+            call_type?: string | null;
+            /**
+             * Assigned By
+             * @default operator
+             */
+            assigned_by: string;
+            /** Expected Revision */
+            expected_revision?: number | null;
+        };
         /** CallListResponse */
         CallListResponse: {
             /** Calls */
@@ -1783,6 +2008,20 @@ export interface components {
             customer_id?: string | null;
             /** Status */
             status?: string | null;
+            /** Occurred At */
+            occurred_at?: string | null;
+            /** Call Type */
+            call_type?: string | null;
+            /** Agent Id */
+            agent_id?: string | null;
+            /** Assignment Status */
+            assignment_status?: string | null;
+            /** Assignment Source */
+            assignment_source?: string | null;
+            /** Agent Intervals */
+            agent_intervals?: {
+                [key: string]: unknown;
+            }[] | null;
         };
         /** CoachingInsightItem */
         CoachingInsightItem: {
@@ -2390,6 +2629,27 @@ export interface components {
          */
         PipelineRequest: {
             /**
+             * Agent Id
+             * @description Canonical agent identifier
+             */
+            agent_id?: string | null;
+            /** Assignment Status */
+            assignment_status?: ("verified" | "unverified" | "unknown" | "multi_agent_ambiguous") | null;
+            /** Assignment Source */
+            assignment_source?: ("none" | "operator_manual" | "metadata_import" | "cti_import" | "filename_rule" | "unverified_hint") | null;
+            /** Agent Intervals */
+            agent_intervals?: components["schemas"]["AgentIntervalModel"][] | null;
+            /**
+             * Occurred At
+             * @description Timezone-aware ISO-8601 call occurrence timestamp
+             */
+            occurred_at?: string | null;
+            /**
+             * Call Type
+             * @description Comparable call/case type slug
+             */
+            call_type?: string | null;
+            /**
              * Segments
              * @description ASR segments with 'text' and optionally 'speaker' keys
              */
@@ -2574,6 +2834,36 @@ export interface components {
              * @default false
              */
             persisted: boolean;
+            /**
+             * Agent Id
+             * @description Server-controlled attributed agent id
+             */
+            agent_id?: string | null;
+            /**
+             * Assignment Status
+             * @description Server-controlled assignment status
+             */
+            assignment_status?: string | null;
+            /**
+             * Assignment Source
+             * @description Server-controlled assignment source
+             */
+            assignment_source?: string | null;
+            /**
+             * Occurred At
+             * @description UTC ISO-8601 call occurrence timestamp
+             */
+            occurred_at?: string | null;
+            /**
+             * Call Type
+             * @description Normalized call/case type
+             */
+            call_type?: string | null;
+            /**
+             * Revision
+             * @description Server call record revision
+             */
+            revision?: number | null;
         };
         /**
          * PredictiveResult
@@ -3176,6 +3466,27 @@ export interface components {
         /** TranscribeRequest */
         TranscribeRequest: {
             /**
+             * Agent Id
+             * @description Canonical agent identifier
+             */
+            agent_id?: string | null;
+            /** Assignment Status */
+            assignment_status?: ("verified" | "unverified" | "unknown" | "multi_agent_ambiguous") | null;
+            /** Assignment Source */
+            assignment_source?: ("none" | "operator_manual" | "metadata_import" | "cti_import" | "filename_rule" | "unverified_hint") | null;
+            /** Agent Intervals */
+            agent_intervals?: components["schemas"]["AgentIntervalModel"][] | null;
+            /**
+             * Occurred At
+             * @description Timezone-aware ISO-8601 call occurrence timestamp
+             */
+            occurred_at?: string | null;
+            /**
+             * Call Type
+             * @description Comparable call/case type slug
+             */
+            call_type?: string | null;
+            /**
              * Model
              * @default kb-whisper-large
              */
@@ -3305,6 +3616,36 @@ export interface components {
              * @description Server-issued call identity for persisted artifacts
              */
             call_id?: string | null;
+            /**
+             * Agent Id
+             * @description Server-controlled attributed agent id
+             */
+            agent_id?: string | null;
+            /**
+             * Assignment Status
+             * @description Server-controlled assignment status
+             */
+            assignment_status?: string | null;
+            /**
+             * Assignment Source
+             * @description Server-controlled assignment source
+             */
+            assignment_source?: string | null;
+            /**
+             * Occurred At
+             * @description UTC ISO-8601 call occurrence timestamp
+             */
+            occurred_at?: string | null;
+            /**
+             * Call Type
+             * @description Normalized call/case type
+             */
+            call_type?: string | null;
+            /**
+             * Revision
+             * @description Server call record revision
+             */
+            revision?: number | null;
         };
         /**
          * UnavailableResult
@@ -4131,6 +4472,42 @@ export interface operations {
             };
         };
     };
+    get_agent_history_performance_agents__agent_id__performance_get: {
+        parameters: {
+            query?: {
+                from?: string | null;
+                to?: string | null;
+                call_type?: string | null;
+                customer_id?: string | null;
+            };
+            header?: never;
+            path: {
+                agent_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentHistoryPerformanceResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     semantic_search_search_semantic_post: {
         parameters: {
             query?: never;
@@ -4409,6 +4786,43 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_call_assignment_calls__call_id__assignment_patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                call_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CallAssignmentRequest"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
 from fastapi import Request
 
+from ..caching import AggregateCache
+from ..core.call_identity import collect_record_agent_ids
 from ..customers import CustomerContext
 from .call_store import CallStore, call_idempotency_key, content_fingerprint, new_call_id
 from .schemas import CustomerRef
@@ -23,6 +26,17 @@ def get_call_store(request: Request) -> CallStore:
         store = CallStore(get_api_settings().state_dir)
         request.app.state.call_store = store
     return store
+
+
+def invalidate_agent_caches(cache: AggregateCache | None, agent_ids: Iterable[str]) -> None:
+    """Invalidate per-agent and team aggregate cache entries affected by call mutations."""
+    if cache is None:
+        return
+    unique = sorted({aid.strip() for aid in agent_ids if isinstance(aid, str) and aid.strip()})
+    for aid in unique:
+        cache.invalidate(f"agent:{aid}:")
+    if unique:
+        cache.invalidate("agent:team:")
 
 
 def customer_ref(ctx: CustomerContext | None) -> CustomerRef | None:
@@ -77,8 +91,16 @@ def persist_call_artifact(
     call_id: str | None = None,
     fail_reason: str | None = None,
     extra_meta: dict[str, Any] | None = None,
+    agent_id: str | None = None,
+    assignment_status: str | None = None,
+    assignment_source: str | None = None,
+    agent_intervals: list[dict[str, Any]] | None = None,
+    occurred_at: str | None = None,
+    call_type: str | None = None,
+    assigned_by: str | None = None,
+    cache: AggregateCache | None = None,
 ) -> dict[str, Any]:
-    """Persist transcript and/or report with customer provenance.
+    """Persist transcript and/or report with customer provenance and server assignment.
 
     Idempotent on ``customer_id + source + config_fingerprint``. A matching
     existing record is updated in place (same server-issued id).
@@ -121,7 +143,7 @@ def persist_call_artifact(
         "route": route,
         "fail_reason": fail_reason,
     }
-    return store.save(
+    saved = store.save(
         resolved_id,
         {
             "status": status,
@@ -133,8 +155,19 @@ def persist_call_artifact(
             "meta": meta,
             "provenance": provenance,
             "created_at": (existing or {}).get("created_at"),
+            "agent_id": agent_id,
+            "assignment_status": assignment_status,
+            "assignment_source": assignment_source,
+            "agent_intervals": agent_intervals,
+            "occurred_at": occurred_at,
+            "call_type": call_type,
+            "assigned_by": assigned_by,
         },
+        allow_assignment_override=False,
+        allow_verified_create=True,
     )
+    invalidate_agent_caches(cache, collect_record_agent_ids(saved))
+    return saved
 
 
 def persist_intake_file(

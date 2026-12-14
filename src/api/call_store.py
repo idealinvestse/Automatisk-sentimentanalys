@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
@@ -12,6 +13,18 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+from ..core.call_identity import (
+    ASSIGNMENT_SOURCES,
+    ASSIGNMENT_STATUSES,
+    VERIFIED_ASSIGNMENT_SOURCES,
+    collect_record_agent_ids,
+    intervals_have_reliable_boundaries,
+    normalize_call_type,
+    parse_aware_timestamp_utc,
+    validate_agent_id,
+    validate_agent_intervals,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +50,10 @@ class IdempotencyConflictError(ValueError):
     """An idempotency key was reused with different content."""
 
 
+class RevisionConflictError(ValueError):
+    """Optimistic concurrency check failed on call revision."""
+
+
 def call_idempotency_key(
     customer_id: str | None,
     source: str,
@@ -55,6 +72,125 @@ def call_idempotency_key(
     return hashlib.sha256(raw.encode()).hexdigest()[:32]
 
 
+def _resolve_initial_or_unverified_assignment(
+    *,
+    raw_agent_id: Any,
+    raw_status: Any,
+    raw_source: Any,
+    raw_intervals: Any,
+    raw_assigned_by: Any,
+    allow_verified: bool,
+    fallback_assigned_at: str | None,
+) -> dict[str, Any]:
+    agent_id = validate_agent_id(raw_agent_id)
+    intervals = validate_agent_intervals(raw_intervals)
+    distinct_interval_agents = {iv["agent_id"] for iv in intervals}
+
+    if len(distinct_interval_agents) == 1 and agent_id is None:
+        agent_id = next(iter(distinct_interval_agents))
+    elif (
+        len(distinct_interval_agents) == 1
+        and agent_id is not None
+        and agent_id not in distinct_interval_agents
+    ):
+        raise ValueError("Top-level agent_id conflicts with agent_intervals")
+    elif len(distinct_interval_agents) > 1:
+        agent_id = None
+
+    has_identity = agent_id is not None or bool(intervals)
+    req_status = str(raw_status) if raw_status is not None else None
+    req_source = str(raw_source) if raw_source is not None else None
+    if req_status is not None and req_status not in ASSIGNMENT_STATUSES:
+        raise ValueError(f"Unsupported assignment_status: {req_status!r}")
+    if req_source is not None and req_source not in ASSIGNMENT_SOURCES:
+        raise ValueError(f"Unsupported assignment_source: {req_source!r}")
+
+    if not has_identity:
+        if req_status == "verified":
+            raise ValueError("Verified assignment requires agent_id or agent_intervals")
+        return {
+            "agent_id": None,
+            "assignment_status": "unknown",
+            "assignment_source": "none",
+            "agent_intervals": [],
+            "assigned_by": None,
+            "assigned_at": None,
+        }
+
+    if len(distinct_interval_agents) > 1:
+        reliable = intervals_have_reliable_boundaries(intervals)
+        if not allow_verified:
+            intervals = [
+                {**iv, "assignment_status": "unverified", "assignment_source": "unverified_hint"}
+                for iv in intervals
+            ]
+        if not reliable:
+            status = "multi_agent_ambiguous"
+        elif allow_verified and all(iv["assignment_status"] == "verified" for iv in intervals):
+            status = "verified"
+        else:
+            status = "unverified"
+        source = (
+            req_source
+            if allow_verified and req_source in VERIFIED_ASSIGNMENT_SOURCES
+            else "unverified_hint"
+        )
+        return {
+            "agent_id": None,
+            "assignment_status": status,
+            "assignment_source": source,
+            "agent_intervals": intervals,
+            "assigned_by": (
+                str(raw_assigned_by).strip()
+                if isinstance(raw_assigned_by, str) and raw_assigned_by.strip()
+                else None
+            ),
+            "assigned_at": fallback_assigned_at or _utc_now(),
+        }
+
+    # Single-agent attribution
+    if allow_verified and req_status == "verified":
+        source = req_source or "operator_manual"
+        if source not in VERIFIED_ASSIGNMENT_SOURCES:
+            raise ValueError(f"Verified assignment requires a verified source, got {source!r}")
+        if intervals:
+            intervals = [
+                {**iv, "assignment_status": "verified", "assignment_source": source}
+                for iv in intervals
+            ]
+        return {
+            "agent_id": agent_id,
+            "assignment_status": "verified",
+            "assignment_source": source,
+            "agent_intervals": intervals,
+            "assigned_by": (
+                str(raw_assigned_by).strip()
+                if isinstance(raw_assigned_by, str) and raw_assigned_by.strip()
+                else "operator"
+            ),
+            "assigned_at": fallback_assigned_at or _utc_now(),
+        }
+
+    # Generic PUT/POST or hinted intake without explicit verification is always capped to unverified.
+    if intervals:
+        intervals = [
+            {**iv, "assignment_status": "unverified", "assignment_source": "unverified_hint"}
+            for iv in intervals
+        ]
+    return {
+        "agent_id": agent_id,
+        "assignment_status": "unverified",
+        "assignment_source": "unverified_hint",
+        "agent_intervals": intervals,
+        "assigned_by": (
+            str(raw_assigned_by).strip()
+            if isinstance(raw_assigned_by, str) and raw_assigned_by.strip()
+            else None
+        ),
+        "assigned_at": fallback_assigned_at or _utc_now(),
+    }
+
+
 class CallStore:
     """Persist call analysis artifacts as JSON under ``{state_dir}/calls/``."""
 
@@ -68,78 +204,294 @@ class CallStore:
             raise ValueError(f"Invalid call id: {call_id!r}")
         return self._root / f"{call_id}.json"
 
-    def save(self, call_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-        """Upsert a call record. Returns the stored document."""
-        path = self._path(call_id)
-        existing = self.get(call_id)
-        created_at = payload.get("created_at") or (existing or {}).get("created_at") or _utc_now()
-        existing_meta = dict((existing or {}).get("meta") or {})
-        incoming_meta = payload.get("meta")
-        meta = {**existing_meta, **incoming_meta} if incoming_meta is not None else existing_meta
-        existing_prov = dict((existing or {}).get("provenance") or {})
-        incoming_prov = payload.get("provenance")
-        provenance = (
-            {**existing_prov, **incoming_prov} if incoming_prov is not None else existing_prov
-        )
-        existing_status = (existing or {}).get("status")
-        incoming_status = payload.get("status")
-        # AUD-10/11 lifecycle guard: a late "transcribed" write (persisted
-        # after queue admission) must never downgrade a finished call.
-        if incoming_status == "transcribed" and existing_status in {
-            "completed",
-            "completed_degraded",
-            "failed",
-        }:
-            incoming_status = existing_status
-            if payload.get("report") is None:
-                payload = {**payload, "report": (existing or {}).get("report")}
-        doc = {
-            "id": call_id,
-            "created_at": created_at,
-            "updated_at": _utc_now(),
-            "customer_id": payload.get("customer_id")
-            if payload.get("customer_id") is not None
-            else (existing or {}).get("customer_id"),
-            "status": incoming_status or existing_status or "completed",
-            "input_fingerprint": payload.get("input_fingerprint")
-            or (existing or {}).get("input_fingerprint"),
-            "idempotency_key": payload.get("idempotency_key")
-            or (existing or {}).get("idempotency_key"),
-            "transcript": payload.get("transcript")
-            if payload.get("transcript") is not None
-            else (existing or {}).get("transcript") or {},
-            "report": payload.get("report")
-            if payload.get("report") is not None
-            else (existing or {}).get("report") or {},
-            "meta": meta,
-            "provenance": provenance,
-        }
-        with self._lock:
-            path.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
-        return doc
-
-    def get(self, call_id: str) -> dict[str, Any] | None:
-        path = self._path(call_id)
+    @staticmethod
+    def _read_unlocked(path: Path) -> dict[str, Any] | None:
         if not path.is_file():
             return None
         try:
-            loaded: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
-            return loaded
+            loaded = json.loads(path.read_text(encoding="utf-8"))
+            return loaded if isinstance(loaded, dict) else None
         except (OSError, json.JSONDecodeError) as exc:
-            logger.warning("Failed to read call %s: %s", call_id, exc)
+            logger.warning("Failed to read call %s: %s", path.stem, exc)
             return None
+
+    @staticmethod
+    def _atomic_write_unlocked(path: Path, doc: dict[str, Any]) -> None:
+        tmp = path.with_suffix(".json.tmp")
+        try:
+            tmp.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp.replace(path)
+        except Exception:
+            with contextlib.suppress(OSError):
+                tmp.unlink(missing_ok=True)
+            raise
+
+    def save(
+        self,
+        call_id: str,
+        payload: dict[str, Any],
+        *,
+        allow_assignment_override: bool = False,
+        allow_verified_create: bool = False,
+    ) -> dict[str, Any]:
+        """Upsert a call record with server-controlled assignment and revision tracking."""
+        path = self._path(call_id)
+        with self._lock:
+            existing = self._read_unlocked(path)
+            created_at = (
+                payload.get("created_at") or (existing or {}).get("created_at") or _utc_now()
+            )
+            existing_meta = dict((existing or {}).get("meta") or {})
+            incoming_meta = payload.get("meta")
+            meta = (
+                {**existing_meta, **incoming_meta} if incoming_meta is not None else existing_meta
+            )
+            existing_prov = dict((existing or {}).get("provenance") or {})
+            incoming_prov = payload.get("provenance")
+            provenance = (
+                {**existing_prov, **incoming_prov} if incoming_prov is not None else existing_prov
+            )
+            existing_status = (existing or {}).get("status")
+            incoming_status = payload.get("status")
+            # AUD-10/11 lifecycle guard: a late "transcribed" write (persisted
+            # after queue admission) must never downgrade a finished call.
+            if incoming_status == "transcribed" and existing_status in {
+                "completed",
+                "completed_degraded",
+                "failed",
+            }:
+                incoming_status = existing_status
+                if payload.get("report") is None:
+                    payload = {**payload, "report": (existing or {}).get("report")}
+
+            # Validate occurred_at & call_type when supplied, but never overwrite
+            # server-established occurrence timestamps/call_type via generic updates.
+            raw_occ = payload.get("occurred_at")
+            parsed_occ = parse_aware_timestamp_utc(raw_occ) if raw_occ is not None else None
+            existing_occ = (existing or {}).get("occurred_at")
+            if existing is not None and existing_occ is not None and not allow_assignment_override:
+                occurred_at = existing_occ
+            elif parsed_occ is not None:
+                occurred_at = parsed_occ.isoformat()
+            else:
+                occurred_at = existing_occ if existing is not None else None
+
+            raw_call_type = payload.get("call_type")
+            normalized_type = normalize_call_type(raw_call_type)
+            existing_type = (existing or {}).get("call_type")
+            if existing is not None and existing_type is not None and not allow_assignment_override:
+                call_type = existing_type
+            else:
+                call_type = normalized_type if normalized_type is not None else existing_type
+
+            # Preserve server-verified/ambiguous assignment on generic upserts and reanalysis.
+            existing_assign_status = str((existing or {}).get("assignment_status") or "unknown")
+            incoming_has_assignment = payload.get("agent_id") is not None or bool(
+                payload.get("agent_intervals")
+            )
+            if (
+                existing is not None
+                and not allow_assignment_override
+                and (
+                    existing_assign_status in {"verified", "multi_agent_ambiguous"}
+                    or not incoming_has_assignment
+                )
+            ):
+                assignment = {
+                    "agent_id": existing.get("agent_id"),
+                    "assignment_status": existing_assign_status,
+                    "assignment_source": existing.get("assignment_source") or "none",
+                    "agent_intervals": list(existing.get("agent_intervals") or []),
+                    "assigned_by": existing.get("assigned_by"),
+                    "assigned_at": existing.get("assigned_at"),
+                }
+            else:
+                assignment = _resolve_initial_or_unverified_assignment(
+                    raw_agent_id=payload.get("agent_id"),
+                    raw_status=payload.get("assignment_status"),
+                    raw_source=payload.get("assignment_source"),
+                    raw_intervals=payload.get("agent_intervals"),
+                    raw_assigned_by=payload.get("assigned_by"),
+                    allow_verified=allow_verified_create or allow_assignment_override,
+                    fallback_assigned_at=(existing or {}).get("assigned_at"),
+                )
+
+            revision = 1 if existing is None else int(existing.get("revision") or 1) + 1
+            doc = {
+                "id": call_id,
+                "revision": revision,
+                "created_at": created_at,
+                "updated_at": _utc_now(),
+                "occurred_at": occurred_at,
+                "call_type": call_type,
+                "customer_id": payload.get("customer_id")
+                if payload.get("customer_id") is not None
+                else (existing or {}).get("customer_id"),
+                "agent_id": assignment["agent_id"],
+                "assignment_status": assignment["assignment_status"],
+                "assignment_source": assignment["assignment_source"],
+                "agent_intervals": assignment["agent_intervals"],
+                "assigned_by": assignment["assigned_by"],
+                "assigned_at": assignment["assigned_at"],
+                "status": incoming_status or existing_status or "completed",
+                "input_fingerprint": payload.get("input_fingerprint")
+                or (existing or {}).get("input_fingerprint"),
+                "idempotency_key": payload.get("idempotency_key")
+                or (existing or {}).get("idempotency_key"),
+                "transcript": payload.get("transcript")
+                if payload.get("transcript") is not None
+                else (existing or {}).get("transcript") or {},
+                "report": payload.get("report")
+                if payload.get("report") is not None
+                else (existing or {}).get("report") or {},
+                "meta": meta,
+                "provenance": provenance,
+            }
+            self._atomic_write_unlocked(path, doc)
+            return doc
+
+    def update_assignment(
+        self,
+        call_id: str,
+        *,
+        agent_id: str | None = None,
+        assignment_status: str = "verified",
+        assignment_source: str = "operator_manual",
+        agent_intervals: Sequence[dict[str, Any]] | None = None,
+        occurred_at: str | None = None,
+        update_occurred_at: bool = False,
+        call_type: str | None = None,
+        update_call_type: bool = False,
+        assigned_by: str = "operator",
+        expected_revision: int | None = None,
+    ) -> tuple[dict[str, Any], set[str]] | None:
+        """Apply a server-controlled operator assignment/time/type update with revision check."""
+        path = self._path(call_id)
+        with self._lock:
+            existing = self._read_unlocked(path)
+            if existing is None:
+                return None
+
+            current_rev = int(existing.get("revision") or 1)
+            if expected_revision is not None and current_rev != expected_revision:
+                raise RevisionConflictError(
+                    f"Revision conflict for call {call_id}: expected {expected_revision}, got {current_rev}"
+                )
+
+            if assignment_status not in ASSIGNMENT_STATUSES:
+                raise ValueError(f"Unsupported assignment_status: {assignment_status!r}")
+            if assignment_source not in ASSIGNMENT_SOURCES:
+                raise ValueError(f"Unsupported assignment_source: {assignment_source!r}")
+
+            cleaned_by = (assigned_by or "").strip()
+            if not cleaned_by:
+                raise ValueError("assigned_by must not be empty")
+
+            resolved_agent = validate_agent_id(agent_id)
+            intervals = validate_agent_intervals(agent_intervals)
+            distinct_agents = {iv["agent_id"] for iv in intervals}
+
+            if len(distinct_agents) == 1:
+                only_agent = next(iter(distinct_agents))
+                if resolved_agent is not None and resolved_agent != only_agent:
+                    raise ValueError("Top-level agent_id conflicts with agent_intervals")
+                resolved_agent = only_agent
+            elif len(distinct_agents) > 1:
+                resolved_agent = None
+
+            final_status = assignment_status
+            final_source = assignment_source
+            if final_status == "unknown":
+                if resolved_agent is not None or intervals:
+                    raise ValueError(
+                        "assignment_status='unknown' cannot carry agent_id or agent_intervals"
+                    )
+                final_source = "none"
+            elif final_status in {"verified", "unverified"}:
+                if resolved_agent is None and not intervals:
+                    raise ValueError(
+                        f"assignment_status={final_status!r} requires agent_id or agent_intervals"
+                    )
+                if final_status == "verified" and final_source not in VERIFIED_ASSIGNMENT_SOURCES:
+                    raise ValueError(
+                        f"Verified assignment requires a verified assignment_source, got {final_source!r}"
+                    )
+
+            if len(distinct_agents) > 1 and not intervals_have_reliable_boundaries(intervals):
+                final_status = "multi_agent_ambiguous"
+
+            # Verify operator/coach identity is distinct from attributed agent(s) and customer_id.
+            cust_id = existing.get("customer_id")
+            if (
+                isinstance(cust_id, str)
+                and cust_id.strip()
+                and cleaned_by.lower() == cust_id.strip().lower()
+            ):
+                raise ValueError("assigned_by must be distinct from customer_id")
+            if resolved_agent is not None and cleaned_by.lower() == resolved_agent.lower():
+                raise ValueError(
+                    "assigned_by must identify an operator/coach distinct from agent_id"
+                )
+            if any(cleaned_by.lower() == a.lower() for a in distinct_agents):
+                raise ValueError(
+                    "assigned_by must identify an operator/coach distinct from interval agents"
+                )
+
+            next_occ = existing.get("occurred_at")
+            if update_occurred_at:
+                parsed = parse_aware_timestamp_utc(occurred_at) if occurred_at is not None else None
+                next_occ = parsed.isoformat() if parsed is not None else None
+
+            next_call_type = existing.get("call_type")
+            if update_call_type:
+                next_call_type = normalize_call_type(call_type)
+
+            old_agents = collect_record_agent_ids(existing)
+            updated = {
+                **existing,
+                "revision": current_rev + 1,
+                "updated_at": _utc_now(),
+                "occurred_at": next_occ,
+                "call_type": next_call_type,
+                "agent_id": resolved_agent,
+                "assignment_status": final_status,
+                "assignment_source": final_source,
+                "agent_intervals": intervals,
+                "assigned_by": cleaned_by,
+                "assigned_at": _utc_now(),
+            }
+            self._atomic_write_unlocked(path, updated)
+            affected = old_agents | collect_record_agent_ids(updated)
+            return updated, affected
+
+    def get(self, call_id: str) -> dict[str, Any] | None:
+        path = self._path(call_id)
+        with self._lock:
+            return self._read_unlocked(path)
+
+    def iter_all(self) -> list[dict[str, Any]]:
+        """Read every persisted call record without UI list truncation limits."""
+        docs: list[dict[str, Any]] = []
+        with self._lock:
+            for path in self._root.glob("*.json"):
+                loaded = self._read_unlocked(path)
+                if loaded is not None:
+                    docs.append(loaded)
+        return docs
 
     def list(self, *, limit: int = 50) -> list[dict[str, Any]]:
         limit = max(1, min(limit, 500))
         items: list[tuple[float, dict[str, Any]]] = []
         with self._lock:
             for path in self._root.glob("*.json"):
-                try:
-                    doc = json.loads(path.read_text(encoding="utf-8"))
-                    mtime = path.stat().st_mtime
-                    items.append((mtime, doc))
-                except (OSError, json.JSONDecodeError):
+                doc = self._read_unlocked(path)
+                if doc is None:
                     continue
+                try:
+                    mtime = path.stat().st_mtime
+                except OSError:
+                    continue
+                items.append((mtime, doc))
         items.sort(key=lambda x: x[0], reverse=True)
         return [doc for _, doc in items[:limit]]
 
@@ -150,11 +502,8 @@ class CallStore:
         out: list[dict[str, Any]] = []
         with self._lock:
             for path in self._root.glob("*.json"):
-                try:
-                    loaded: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
-                except (OSError, json.JSONDecodeError):
-                    continue
-                if loaded.get("idempotency_key") == key:
+                loaded = self._read_unlocked(path)
+                if loaded is not None and loaded.get("idempotency_key") == key:
                     out.append(loaded)
         return out
 
@@ -168,11 +517,8 @@ class CallStore:
             return None
         with self._lock:
             for path in self._root.glob("*.json"):
-                try:
-                    loaded: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
-                except (OSError, json.JSONDecodeError):
-                    continue
-                if loaded.get("idempotency_key") == key:
+                loaded = self._read_unlocked(path)
+                if loaded is not None and loaded.get("idempotency_key") == key:
                     return loaded
         return None
 

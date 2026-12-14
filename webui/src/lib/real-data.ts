@@ -683,11 +683,40 @@ export function reportToCallRow({ transcript, report }: RealCall): CallRow {
   const alerts = report.results?.alerts;
   const alertCount = Array.isArray(alerts) ? alerts.length : 0;
 
+  const agentId =
+    (typeof transcript.meta.agent_id === "string" && transcript.meta.agent_id.trim()
+      ? transcript.meta.agent_id.trim()
+      : null) ??
+    (typeof report.agent_id === "string" && report.agent_id.trim() ? report.agent_id.trim() : null);
+  const assignmentStatus =
+    (typeof transcript.meta.assignment_status === "string"
+      ? transcript.meta.assignment_status
+      : null) ??
+    (typeof report.assignment_status === "string" ? report.assignment_status : null);
+  const callType =
+    (typeof transcript.meta.call_type === "string" ? transcript.meta.call_type : null) ??
+    (typeof report.call_type === "string" ? report.call_type : null);
+  const occurredAt =
+    (typeof transcript.meta.occurred_at === "string" && transcript.meta.occurred_at.trim()
+      ? transcript.meta.occurred_at.trim()
+      : null) ??
+    (typeof report.occurred_at === "string" && report.occurred_at.trim()
+      ? report.occurred_at.trim()
+      : null);
+  const agentDisplay =
+    agentId ??
+    (transcript.meta.agent && transcript.meta.agent !== "Okänd"
+      ? transcript.meta.agent
+      : "Ej tilldelad");
+
   return {
     callId: transcript.id,
     title: transcript.title,
-    agent: transcript.meta.agent,
-    category: transcript.meta.category,
+    agent: agentDisplay,
+    agentId,
+    assignmentStatus,
+    callType,
+    category: callType ?? transcript.meta.category,
     sentiment: overall.label,
     sentimentScore: overall.score,
     riskLevel: riskLevelFromQa(report),
@@ -695,7 +724,7 @@ export function reportToCallRow({ transcript, report }: RealCall): CallRow {
     qaPassed: qa?.passed ?? null,
     qaScore: qa?.score ?? null,
     durationS: transcript.meta.duration_s,
-    timestamp: new Date().toISOString(),
+    timestamp: occurredAt,
   };
 }
 
@@ -816,10 +845,14 @@ export function aggregateExecutiveSummary(calls: RealCall[]): ExecutiveSummary {
   // Agent benchmarks
   const byAgent = new Map<string, RealCall[]>();
   for (const call of calls) {
-    const agent = call.transcript.meta.agent;
-    const list = byAgent.get(agent) ?? [];
+    const rawAgent =
+      call.transcript.meta.agent_id ??
+      (call.transcript.meta.agent && call.transcript.meta.agent !== "Okänd"
+        ? call.transcript.meta.agent
+        : "Ej tilldelad");
+    const list = byAgent.get(rawAgent) ?? [];
     list.push(call);
-    byAgent.set(agent, list);
+    byAgent.set(rawAgent, list);
   }
 
   const agentBenchmarks: AgentBenchmark[] = [];

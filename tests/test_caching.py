@@ -394,3 +394,47 @@ class TestAggregateCacheEdgeCases:
         cache.invalidate("agent:")
         fake_client.delete.assert_called()
         assert not bad.exists()
+
+
+def test_precompute_server_agent_history_hit_miss_pii_free_and_invalidation(tmp_path) -> None:
+    from src.agent_performance import compute_call_agent_performance
+    from src.caching import precompute_server_agent_history
+
+    cache = AggregateCache(cache_dir=str(tmp_path / "hist_cache"))
+    pii_sentinel = "19850101-1234"
+    segments = [
+        {"start": 0, "end": 2, "text": f"Personnummer {pii_sentinel}", "speaker": "A"},
+        {"start": 2, "end": 4, "text": "Faktura problem.", "speaker": "C"},
+    ]
+    perf = compute_call_agent_performance(segments, role_map={"A": "agent", "C": "customer"})
+    records = [
+        {
+            "id": "call-1",
+            "revision": 1,
+            "updated_at": "2026-03-01T10:05:00+00:00",
+            "status": "completed",
+            "customer_id": "cust-1",
+            "agent_id": "Agent-1",
+            "assignment_status": "verified",
+            "assignment_source": "operator_manual",
+            "occurred_at": "2026-03-01T10:00:00Z",
+            "call_type": "billing",
+            "transcript": {"segments": segments},
+            "report": {"results": {"agent_performance": perf.model_dump()}},
+        }
+    ]
+
+    r1 = precompute_server_agent_history(records, agent_id="Agent-1", cache=cache)
+    r2 = precompute_server_agent_history(records, agent_id="Agent-1", cache=cache)
+    assert r1["cache_hit"] is False
+    assert r2["cache_hit"] is True
+    assert r2["included_call_ids"] == ["call-1"]
+
+    for cache_file in cache.cache_dir.glob("*.json"):
+        raw = cache_file.read_text(encoding="utf-8")
+        assert pii_sentinel not in raw
+        assert pii_sentinel not in cache_file.name
+
+    cache.invalidate("agent:Agent-1:")
+    r3 = precompute_server_agent_history(records, agent_id="Agent-1", cache=cache)
+    assert r3["cache_hit"] is False
