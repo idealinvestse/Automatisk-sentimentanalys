@@ -335,6 +335,29 @@ class TestPiiHardeningP0:
             assert forbidden not in full_words
             assert forbidden not in str(log.model_dump())
 
+    def test_cross_segment_split_at_any_character_masked(self) -> None:
+        """AUD-03: PII split at an arbitrary character must not survive."""
+        from unittest.mock import patch
+
+        for value, token in [
+            ("demo@example.org", "[REDACTED_EMAIL]"),
+            ("19850101-1234", "[REDACTED_PNR]"),
+        ]:
+            for split in range(1, len(value)):
+                turns = [
+                    {"start": 0.0, "end": 1.0, "text": value[:split], "speaker": "Kund"},
+                    {"start": 1.0, "end": 2.0, "text": value[split:], "speaker": "Kund"},
+                ]
+                with patch("transformers.pipeline", return_value=None):
+                    redacted, _log = redact_segments(
+                        turns, profile_name="callcenter", return_log=True
+                    )
+                joined = "".join(str(r["text"]) for r in redacted)
+                assert value not in joined, f"split={split} value={value}"
+                assert token in joined, f"split={split} value={value} joined={joined!r}"
+                # Neither fragment may reassemble the value across the boundary.
+                assert value not in joined.replace(token, "")
+
     def test_pipeline_partial_and_api_and_llm_requests_omit_canary(self, tmp_path) -> None:
         from unittest.mock import patch
 

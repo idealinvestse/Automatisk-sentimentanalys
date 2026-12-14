@@ -235,12 +235,56 @@ def _segment_role(seg: dict[str, Any] | Segment, role_map: dict[str, str] | None
     return speaker_role(sp, role_map)
 
 
+def _qa_turns(
+    segments: Sequence[dict[str, Any] | Segment],
+    role_map: dict[str, str] | None,
+) -> list[tuple[str, str, int]]:
+    """Verified speaker turns for QA (AUD-01).
+
+    Uses the ``word_turns_v1`` view so a long ASR segment shared by agent
+    and customer is split by each word's speaker. The segment's dominant
+    speaker must never credit the other speaker's words to the agent.
+    Returns ``(role, text, segment_index)`` in conversation order. Turns
+    with zero speaker support are ``unknown``.
+    """
+    try:
+        from .core.word_turns import build_word_turns
+
+        view = build_word_turns(list(segments), role_map=role_map)
+        turns: list[tuple[str, str, int]] = []
+        for turn in view.get("turns") or []:
+            if not isinstance(turn, dict):
+                continue
+            role = str(turn.get("role") or "unknown")
+            if turn.get("speaker_confidence") == 0:
+                role = "unknown"
+            if turn.get("speaker_source") in {"vad_unassigned", "abstain"}:
+                role = "unknown"
+            seg_indices = turn.get("segment_indices") or [0]
+            turns.append((role, str(turn.get("text") or ""), int(seg_indices[0])))
+        if turns:
+            return turns
+    except Exception:  # pragma: no cover - defensive fallback
+        logger.debug("word_turns unavailable for QA; falling back to segments", exc_info=True)
+    return [
+        (
+            _segment_role(seg, role_map),
+            str(seg.get("text", "") if isinstance(seg, dict) else getattr(seg, "text", "")),
+            i,
+        )
+        for i, seg in enumerate(segments)
+    ]
+
+
 def _has_role_turns(
     segments: Sequence[dict[str, Any] | Segment],
     role_map: dict[str, str] | None,
     target_role: str,
 ) -> bool:
-    return any(_segment_role(seg, role_map) == target_role for seg in segments)
+    return any(
+        role == target_role and bool(text.strip())
+        for role, text, _ in _qa_turns(segments, role_map)
+    )
 
 
 def _compute_rule_based(
@@ -259,9 +303,10 @@ def _compute_rule_based(
 
     hits = []
     spans: list[EvidenceSpan] = []
-    for i, seg in enumerate(segments):
-        txt = seg.get("text", "") if isinstance(seg, dict) else getattr(seg, "text", "")
-        role = _segment_role(seg, role_map)
+    # AUD-01: score against word-level speaker turns, not dominant segment
+    # speakers, so customer words inside an agent-labelled segment cannot
+    # earn the agent empathy/documentation/closing points.
+    for role, txt, i in _qa_turns(segments, role_map):
         if role != required_role:
             continue
         if greeting:
@@ -349,10 +394,16 @@ def _score_with_llm_if_needed(
     def _seg_speaker(s: Any) -> str:
         return str(s.get("speaker", "") if isinstance(s, dict) else getattr(s, "speaker", ""))
 
-    transcript = "\n".join(
-        f"[{role_map.get(_seg_speaker(s), _seg_speaker(s)) if role_map else _seg_speaker(s)}] {_seg_text(s)}"
-        for s in segments_for_qa_llm
-    )
+    # AUD-01: label the LLM transcript by verified word turns when available
+    # so a shared segment is not presented to the judge as one speaker.
+    _turns = _qa_turns(segments_for_qa_llm, role_map)  # type: ignore[arg-type]
+    if _turns:
+        transcript = "\n".join(f"[{role}] {text}" for role, text, _ in _turns)
+    else:
+        transcript = "\n".join(
+            f"[{role_map.get(_seg_speaker(s), _seg_speaker(s)) if role_map else _seg_speaker(s)}] {_seg_text(s)}"
+            for s in segments_for_qa_llm
+        )
 
     if analyzer is not None and getattr(analyzer, "client", None):
         try:

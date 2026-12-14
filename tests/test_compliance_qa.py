@@ -52,6 +52,47 @@ class TestComplianceQA:
         )
         assert qa.status == "not_evaluable"
 
+    def test_customer_words_in_shared_segment_cannot_earn_agent_empathy(self) -> None:
+        """AUD-01: dominant segment speaker must not credit customer's words."""
+        segments = [
+            {
+                "speaker": "SPEAKER_00",
+                "speaker_confidence": 1.0,
+                "text": "Hej jag beklagar",
+                "words": [
+                    {"word": "Hej", "speaker": "SPEAKER_00", "speaker_confidence": 1.0},
+                    {"word": "jag", "speaker": "SPEAKER_01", "speaker_confidence": 1.0},
+                    {"word": "beklagar", "speaker": "SPEAKER_01", "speaker_confidence": 1.0},
+                ],
+            }
+        ]
+        qa = QAScorer().score_conversation(
+            segments, role_map={"SPEAKER_00": "agent", "SPEAKER_01": "customer"}
+        )
+        empathy = next(c for c in qa.criteria_results if c.id == "empathy")
+        assert empathy.passed is not True
+        assert not any("beklagar" in ev for ev in empathy.evidence)
+
+    def test_agent_words_in_shared_segment_still_earn_empathy(self) -> None:
+        """AUD-01 control: agent's own empathy words in a shared segment count."""
+        segments = [
+            {
+                "speaker": "SPEAKER_01",
+                "speaker_confidence": 1.0,
+                "text": "Hej jag beklagar",
+                "words": [
+                    {"word": "Hej", "speaker": "SPEAKER_01", "speaker_confidence": 1.0},
+                    {"word": "jag", "speaker": "SPEAKER_00", "speaker_confidence": 1.0},
+                    {"word": "beklagar", "speaker": "SPEAKER_00", "speaker_confidence": 1.0},
+                ],
+            }
+        ]
+        qa = QAScorer().score_conversation(
+            segments, role_map={"SPEAKER_00": "agent", "SPEAKER_01": "customer"}
+        )
+        empathy = next(c for c in qa.criteria_results if c.id == "empathy")
+        assert empathy.passed is True
+
     def test_load_scorecard(self):
         card = load_scorecard("standard_support_v1")
         assert "criteria" in card

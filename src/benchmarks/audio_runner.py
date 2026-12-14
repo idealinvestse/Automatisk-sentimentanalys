@@ -912,8 +912,14 @@ def compare_diarization_baselines(
     collar_s: float = 1.0,
     baseline_fn: Any | None = None,
     candidate_fn: Any | None = None,
+    production: bool = False,
 ) -> Any:
-    """Run paired baseline vs. candidate evaluation and enforce the P1 decision rule."""
+    """Run paired baseline vs. candidate evaluation and enforce the P1 decision rule.
+
+    With ``production=True`` (AUD-04) acceptance additionally requires every
+    reference call to be human-verified, locked, and in the test split;
+    machine-generated drafts can never production-approve.
+    """
     from .diarization_eval import (
         ABSTAIN_REFERENCE_BASELINE,
         FROZEN_LOCAL_BASELINE,
@@ -955,11 +961,26 @@ def compare_diarization_baselines(
         collar_s=collar_s,
         hypothesis_fn=candidate_fn,
     )
-    return compare_diarization_runs(
+    report = compare_diarization_runs(
         baseline_run,
         candidate_run,
         speed_only=speed_only,
+        require_test_split=production,
     )
+    if production:
+        extra: list[str] = []
+        if any(getattr(c, "annotation_status", "draft") != "human_verified" for c in calls):
+            extra.append("reference_not_human_verified")
+        if any(not getattr(c, "locked", False) for c in calls):
+            extra.append("reference_not_locked")
+        if extra:
+            report = report.model_copy(
+                update={
+                    "accepted": False,
+                    "rejection_reasons": [*report.rejection_reasons, *extra],
+                }
+            )
+    return report
 
 
 def _inspect_audio_format(path: str) -> dict[str, Any]:

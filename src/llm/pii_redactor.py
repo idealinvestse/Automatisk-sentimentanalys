@@ -430,8 +430,9 @@ def _redact_words_list(
                 extra_events.extend(w_events)
 
     # 4. Unmappable fail-safe: if segment text was redacted, ensure no removed token
-    #    from the original text can survive inside words[].word.
-    if orig_text and redacted_text != orig_text:
+    #    from the original text can survive inside words[].word. Also triggers when
+    #    the text arrived pre-redacted from the cross-segment pre-pass (AUD-03).
+    if orig_text and (redacted_text != orig_text or "[REDACTED_" in redacted_text):
         redacted_lower = redacted_text.casefold()
         for w in words:
             wt = str(w.get("word", "")).strip()
@@ -553,16 +554,16 @@ def _redact_cross_segment_boundaries(
     for idx in range(len(segments) - 1):
         seg0 = segments[idx]
         seg1 = segments[idx + 1]
-        for joiner in (" ", ""):
+        for joiner in ("", " "):
             t0, t1 = seg0.get("text"), seg1.get("text")
             if not isinstance(t0, str) or not isinstance(t1, str):
                 continue
             if not t0.strip() or not t1.strip():
                 continue
-            if joiner == "" and not (
-                t0.endswith(("@", "-", "+")) or t1.startswith(("@", "-", "+"))
-            ):
-                continue
+            # AUD-03: always probe the compact (no-space) join as well. A PII
+            # value can be split at any character (e.g. "demo@exam" + "ple.org"),
+            # not only around "@"/"-"/"+", so gating "" on those characters
+            # left the tail of the value unmasked in both segments.
 
             joined = f"{t0}{joiner}{t1}"
             split_at = len(t0)
@@ -683,6 +684,18 @@ def redact_segments(
     redacted_list: list[dict[str, Any]] = []
     all_events: list[dict[str, Any]] = []
 
+    # AUD-03 pre-pass: detect PII straddling segment boundaries on the original
+    # texts before per-segment redaction can partially consume one side (e.g.
+    # the tail "0101-1234" of a personnummer matching the phone pattern alone).
+    working_list: list[dict[str, Any]] = []
+    for _seg in seg_list:
+        _copied = dict(_seg)
+        if isinstance(_copied.get("words"), list):
+            _copied["words"] = [dict(w) if isinstance(w, dict) else w for w in _copied["words"]]
+        working_list.append(_copied)
+    pre_events: list[dict[str, Any]] = []
+    _redact_cross_segment_boundaries(working_list, pre_events)
+
     # Optional NER for names (Swedish) - lazy, only if anonymize enabled
     ner_pipeline = None
     try:
@@ -696,7 +709,7 @@ def redact_segments(
     except Exception:
         ner_pipeline = None  # regex + heuristic only
 
-    for idx, seg in enumerate(seg_list):
+    for idx, seg in enumerate(working_list):
         new_seg = dict(seg)
 
         original_text = new_seg.get("text", "") if isinstance(new_seg.get("text"), str) else ""
@@ -779,6 +792,7 @@ def redact_segments(
         all_events.extend(events)
         redacted_list.append(new_seg)
 
+    all_events.extend(pre_events)
     _redact_cross_segment_boundaries(redacted_list, all_events)
 
     if return_log:

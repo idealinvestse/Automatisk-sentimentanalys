@@ -258,6 +258,35 @@ class TestFixedRoleDiarizationEval:
         assert res_ok.qa_right_speaker_and_evidence == 1
         assert res_ok.qa_false_deductions == 0
 
+        # AUD-02: role and text in *different* spans must not count as the
+        # right speaker saying the right thing.
+        res_split = evaluate_call_fixed_roles(
+            call,
+            CallHypothesis(
+                call_id=call.call_id,
+                words=_hyp_words_for_turns(call),
+                qa_result={
+                    "status": "passed",
+                    "passed": True,
+                    "criteria_results": [
+                        {
+                            "id": "empathy",
+                            "evidence": ["[agent] Hej jag välkommen"],
+                            "evidence_spans": [
+                                {"text": "Hej", "speaker_role": "agent", "turn_index": 0},
+                                {
+                                    "text": "välkommen",
+                                    "speaker_role": "customer",
+                                    "turn_index": 1,
+                                },
+                            ],
+                        }
+                    ],
+                },
+            ),
+        )
+        assert res_split.qa_right_speaker_and_evidence == 0
+
         res_deduct = evaluate_call_fixed_roles(
             call,
             CallHypothesis(
@@ -369,8 +398,117 @@ class TestDecisionRuleAndReports:
         raw_json = out_path.read_text(encoding="utf-8")
         assert canary_phrase not in raw_json
 
+    def test_single_call_cannot_accept_despite_perfect_candidate(self) -> None:
+        """AUD-04: one dev call with abstaining baseline must not accept."""
+        from src.benchmarks.diarization_eval import DiarizationEvalRun, summarize_diarization_eval
+
+        def _run(run_id: str, correct: int, wrong: int, unans: int, latency: float):
+            calls = [
+                CallDiarizationEvalResult(
+                    call_id="only",
+                    split="dev",
+                    evaluable_turns=1,
+                    turn_correct=correct,
+                    turn_wrong=wrong,
+                    turn_unanswered=unans,
+                    wer=0.1,
+                    latency_s=latency,
+                )
+            ]
+            return DiarizationEvalRun(
+                run_id=run_id,
+                timestamp="now",
+                calls=calls,
+                summary=summarize_diarization_eval(calls),
+            )
+
+        cmp = compare_diarization_runs(_run("base", 0, 0, 1, 1.0), _run("cand", 1, 0, 0, 1.0))
+        assert cmp.accepted is False
+        assert any(r.startswith("insufficient_paired_calls") for r in cmp.rejection_reasons)
+        assert any(r.startswith("insufficient_evaluable_turns") for r in cmp.rejection_reasons)
+
+    def test_zero_latency_is_invalid_not_free_pass(self) -> None:
+        """AUD-05: latency_s=0 must not skip the p95 latency gate."""
+        from src.benchmarks.diarization_eval import DiarizationEvalRun, summarize_diarization_eval
+
+        def _run(run_id: str, correct: int, wrong: int, latency: float):
+            calls = [
+                CallDiarizationEvalResult(
+                    call_id=f"c{i}",
+                    evaluable_turns=10,
+                    turn_correct=correct,
+                    turn_wrong=wrong,
+                    turn_unanswered=0,
+                    wer=0.08,
+                    latency_s=latency,
+                )
+                for i in range(6)
+            ]
+            return DiarizationEvalRun(
+                run_id=run_id,
+                timestamp="now",
+                calls=calls,
+                summary=summarize_diarization_eval(calls),
+            )
+
+        cmp = compare_diarization_runs(_run("base", 7, 3, 0.0), _run("cand", 9, 1, 100.0))
+        assert cmp.accepted is False
+        assert "invalid_latency_or_wer_measurement" in cmp.rejection_reasons
+
+    def test_locked_test_split_required_when_requested(self) -> None:
+        from src.benchmarks.diarization_eval import DiarizationEvalRun, summarize_diarization_eval
+
+        def _run(run_id: str, correct: int, wrong: int):
+            calls = [
+                CallDiarizationEvalResult(
+                    call_id=f"c{i}",
+                    split="dev",
+                    evaluable_turns=10,
+                    turn_correct=correct,
+                    turn_wrong=wrong,
+                    turn_unanswered=0,
+                    wer=0.08,
+                    latency_s=2.0,
+                )
+                for i in range(6)
+            ]
+            return DiarizationEvalRun(
+                run_id=run_id,
+                timestamp="now",
+                calls=calls,
+                summary=summarize_diarization_eval(calls),
+            )
+
+        cmp = compare_diarization_runs(
+            _run("base", 7, 3), _run("cand", 9, 1), require_test_split=True
+        )
+        assert cmp.accepted is False
+        assert "locked_test_split_required" in cmp.rejection_reasons
+
+    def test_production_rejects_draft_reference(self) -> None:
+        """AUD-04: candidate-generated draft cannot production-approve."""
+        calls = [_sample_call(f"c{i}") for i in range(6)]
+        for c in calls:
+            c.split = "test"  # type: ignore[assignment]
+        cmp = compare_diarization_baselines(
+            calls,
+            baseline_fn=lambda c: CallHypothesis(
+                call_id=c.call_id,
+                words=_hyp_words_for_turns(c, {"agent": "unknown", "customer": "unknown"}),
+                latency_s=1.0,
+            ),
+            candidate_fn=lambda c: CallHypothesis(
+                call_id=c.call_id, words=_hyp_words_for_turns(c), latency_s=1.0
+            ),
+            production=True,
+        )
+        assert cmp.accepted is False
+        assert "reference_not_human_verified" in cmp.rejection_reasons
+        assert "reference_not_locked" in cmp.rejection_reasons
+
     def test_runner_and_cli_diarize_eval(self, tmp_path: Path) -> None:
-        calls = [_sample_call("call-a"), _sample_call("call-b")]
+        # AUD-04 floor: acceptance needs >=5 paired calls / >=15 evaluable turns.
+        calls = [_sample_call(f"call-{i}") for i in range(6)]
         ref_file = tmp_path / "refs.json"
         ref_file.write_text(
             json.dumps([c.model_dump() for c in calls], ensure_ascii=False),
@@ -378,7 +516,7 @@ class TestDecisionRuleAndReports:
         )
 
         loaded = load_reference_calls(ref_file)
-        assert len(loaded) == 2
+        assert len(loaded) == 6
 
         # Direct runner check with injected baseline/candidate callables
         cmp = compare_diarization_baselines(

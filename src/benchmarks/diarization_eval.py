@@ -91,6 +91,10 @@ class ReferenceCall(BaseModel):
     audio_duration_s: float | None = None
     turns: list[ReferenceTurn] = Field(default_factory=list)
     qa_expectation: QaExpectation | None = None
+    # AUD-04: provenance for acceptance decisions. Machine-generated drafts
+    # (audio diarize-init-ref) stay "draft" and can never production-approve.
+    annotation_status: Literal["draft", "human_verified"] = "draft"
+    locked: bool = False
 
 
 class CallHypothesis(BaseModel):
@@ -668,31 +672,39 @@ def _audit_qa_outcome(
     elif exp_status == "passed" and actual_status == "failed":
         counts["false_deductions"] = 1
 
-    # Check speaker + evidence match when expected
+    # Check speaker + evidence match when expected. AUD-02: the expected role
+    # and every expected substring must co-occur in ONE evidence span. The
+    # previous check pooled roles and texts across all spans, so an agent
+    # span saying "Hej" plus a customer span saying the expected word counted
+    # as "right speaker said the right thing". Plain ``evidence`` strings
+    # carry no speaker attribution and can never satisfy this check.
     status_ok = exp_status is None or actual_status == exp_status
-    ev_texts: list[str] = []
-    ev_roles: set[str] = set()
+    spans: list[tuple[str, str]] = []  # (text_casefold, role_casefold)
     for crit in qa_result.get("criteria_results") or []:
         if not isinstance(crit, dict):
             continue
-        for ev in crit.get("evidence") or []:
-            ev_texts.append(str(ev).casefold())
         for sp in crit.get("evidence_spans") or []:
-            if isinstance(sp, dict):
-                if sp.get("text"):
-                    ev_texts.append(str(sp["text"]).casefold())
-                if sp.get("speaker_role"):
-                    ev_roles.add(str(sp["speaker_role"]).casefold())
+            if isinstance(sp, dict) and sp.get("text"):
+                spans.append(
+                    (
+                        str(sp["text"]).casefold(),
+                        str(sp.get("speaker_role") or "").casefold(),
+                    )
+                )
 
-    joined_ev = " ".join(ev_texts)
-    substrings_ok = all(
-        sub.casefold() in joined_ev for sub in expectation.expected_evidence_substrings
+    expected_role = (
+        expectation.expected_speaker_role.casefold() if expectation.expected_speaker_role else None
     )
-    role_ok = (
-        expectation.expected_speaker_role is None
-        or expectation.expected_speaker_role.casefold() in ev_roles
-    )
-    if status_ok and substrings_ok and role_ok:
+    expected_subs = [s.casefold() for s in expectation.expected_evidence_substrings]
+    if expected_role is None and not expected_subs:
+        evidence_ok = True
+    else:
+        evidence_ok = any(
+            (expected_role is None or role == expected_role)
+            and all(sub in text for sub in expected_subs)
+            for text, role in spans
+        )
+    if status_ok and evidence_ok:
         counts["right_speaker_and_evidence"] = 1
 
     return counts
@@ -1100,6 +1112,9 @@ def compare_diarization_runs(
     max_latency_ratio: float = 1.25,
     n_bootstrap: int = 2000,
     seed: int = 42,
+    min_paired_calls: int = 5,
+    min_evaluable_turns: int = 15,
+    require_test_split: bool = False,
 ) -> DiarizationComparisonReport:
     """Compare *candidate* against *baseline* under the P1 decision rule."""
     base_by_id = {c.call_id: c for c in baseline.calls}
@@ -1171,6 +1186,26 @@ def compare_diarization_runs(
         for b, c in paired
     ):
         reasons.append("missing_wer_or_latency")
+    # AUD-05: zero/negative latency or WER is an invalid measurement, not a
+    # free pass. Previously latency_s=0 made p95 ratio None and skipped check.
+    if any(
+        (b.latency_s is not None and b.latency_s <= 0)
+        or (c.latency_s is not None and c.latency_s <= 0)
+        or (b.wer is not None and not (b.wer >= 0.0))
+        or (c.wer is not None and not (c.wer >= 0.0))
+        for b, c in paired
+    ):
+        reasons.append("invalid_latency_or_wer_measurement")
+    if paired and latency_ratio is None and not speed_only:
+        reasons.append("missing_p95_latency")
+    # AUD-04: insufficient evidence can never accept, however clean it looks.
+    if len(paired) < min_paired_calls:
+        reasons.append(f"insufficient_paired_calls:{len(paired)}<{min_paired_calls}")
+    total_evaluable = sum(b.evaluable_turns for b, _ in paired)
+    if total_evaluable < min_evaluable_turns:
+        reasons.append(f"insufficient_evaluable_turns:{total_evaluable}<{min_evaluable_turns}")
+    if require_test_split and any(b.split != "test" for b, _ in paired):
+        reasons.append("locked_test_split_required")
     if not paired:
         reasons.append("no_paired_calls")
     if cand_sum.failed_calls > base_sum.failed_calls:
