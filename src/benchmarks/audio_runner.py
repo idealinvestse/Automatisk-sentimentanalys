@@ -1058,7 +1058,9 @@ def probe_diarization_audio(
             fmt["duration_s"] = round(float(dur), 3)
 
         for backend_norm in selected_backends:
-            effective_modes = [None] if backend_norm == "heuristic" else list(modes)
+            effective_modes: list[int | None] = (
+                [None] if backend_norm == "heuristic" else list(modes)
+            )
             for n_sp in effective_modes:
                 if base_transcript is None or asr_error is not None:
                     rows.append(

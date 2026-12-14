@@ -1727,6 +1727,7 @@ export interface components {
         Body_upload_audio_file_upload_post: {
             /**
              * File
+             * Format: binary
              * @description Audio file to upload
              */
             file: string;

@@ -233,3 +233,10 @@ Ingen kvalitetsvinst på riktiga samtal har fastställts.
   # Granska och justera talarroller/överlapp manuellt i data/import/r08_reference_draft.yaml, kör därefter:
   python -m src.evaluate audio diarize-eval data/import/r08_reference_draft.yaml --baseline heuristic --candidate sherpa_onnx --candidate-num-speakers 2
   ```
+
+#### R08-utkast genererat lokalt, cirkulär genomgångskörning (2026-12-14)
+
+- Utkastet genererades offline till gitignorerade `data/import/r08_reference_draft.yaml` (absoluta lokala sökvägar och råtext — får aldrig checkas in): 5 samtal, 51 turer (29/5/8/4/5), roller agent/kund/unknown per samtal 9/8/12, 2/2/1, 4/2/2, 2/2/0 respektive 2/2/1.
+- `audio diarize-eval` kördes mot utkastet (`heuristic` mot `sherpa_onnx:2`, samma `kb-whisper-large` offline): baslinjen avstår från alla 35 bedömbara turer (0 rätt, 0 fel, täckning 0,000); kandidaten återgav 34 av 35 turer (97,14 rätt/100, 0 fel, täckning 0,971, 1 obesvarad), WER oförändrad (0,2058), cpWER 0,843 → 0,222 och inga nya kritiska fel. Rapportens `accepted=True` gäller **endast** denna cirkulära genomgångskörning — utkastet genererades av kandidaten själv och uppfyller inte beslutregelns krav på manuellt annoterat facit. Ingen aktivering sker.
+- Kandidatens `mean_der=0,6933` trots turmatchning förklaras av utkastets form: turnerna `UNKNOWN` räknas som tredje referenstalare som hypotesen aldrig producerar, och referensens ordtursspann utesluter pauser som diariseringssegmenten täcker (hypotesens falsklarm). Manuell R08-annotering ska därför sätta verkliga talar-id:n på alla turer (ingen `UNKNOWN`-talare) och helst segmentomfång i stället för ordomfång, annars överskattas DER systematiskt.
+- Nästa steg kvarstår: mänsklig genomlyssning av utkastet (roller, överlapp, oklara turer flaggas som `ambiguous`), därefter låst test på ny delmängd innan `mode="active"` ens övervägs.

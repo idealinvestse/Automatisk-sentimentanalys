@@ -2,7 +2,12 @@
 
 ## December 2026 – speaker attribution
 
-P0–P2 have an initial implementation and synthetic regression tests. See
+P0–P6 have an initial implementation and synthetic regression tests: PII-safe
+word metadata, fail-closed `UNKNOWN` without acoustic support, 3-state QA,
+opt-in `sherpa_onnx` mono candidate (default stays `heuristic`), word-turn
+attribution, and local shadow rollout gating (`mode="off"`). A candidate-
+derived R08 reference draft exists locally (gitignored); manual annotation
+and a locked test are still required before any activation. See
 [the evaluation plan](DIARIZATION_PLAN.md) for limitations. Real-call quality
 and production rollout remain unverified.
 
