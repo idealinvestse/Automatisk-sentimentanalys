@@ -335,6 +335,26 @@ def audio_diarize_eval(
     console.print(f"[cyan]Accepted:[/cyan] {report.accepted} | reasons={report.rejection_reasons}")
 
 
+def _resolve_probe_paths(
+    files: list[str] | None,
+    pack: str,
+    audio_root: str | None,
+    *,
+    empty_message: str,
+) -> list[str]:
+    """Resolve explicit --file paths or discover catalogued samples for a pack."""
+    resolved_paths: list[str] = list(files or [])
+    if not resolved_paths:
+        catalog = load_catalog(audio_root)
+        samples = catalog.discover(SampleFilter(pack_ids=[pack]))
+        resolved_paths = [str(s.path) for s in samples if not getattr(s.metadata, "skip_ml", False)]
+
+    if not resolved_paths:
+        console.print(f"[red]{empty_message}[/red]")
+        raise typer.Exit(code=1)
+    return resolved_paths
+
+
 @audio_app.command("diarize-probe")
 def audio_diarize_probe(
     files: list[str] | None = typer.Option(
@@ -368,15 +388,12 @@ def audio_diarize_probe(
     """Run privacy-safe mono diarization probe (metrics only, zero transcript text)."""
     from .audio_runner import probe_diarization_audio
 
-    resolved_paths: list[str] = list(files or [])
-    if not resolved_paths:
-        catalog = load_catalog(audio_root)
-        samples = catalog.discover(SampleFilter(pack_ids=[pack]))
-        resolved_paths = [str(s.path) for s in samples if not getattr(s.metadata, "skip_ml", False)]
-
-    if not resolved_paths:
-        console.print("[red]Inga ljudfiler hittades för diarize-probe.[/red]")
-        raise typer.Exit(code=1)
+    resolved_paths = _resolve_probe_paths(
+        files,
+        pack,
+        audio_root,
+        empty_message="Inga ljudfiler hittades för diarize-probe.",
+    )
 
     backend_list = _split_csv(backends) or ["heuristic", "sherpa_onnx", "pyannote"]
     mode_tokens = _split_csv(speakers) or ["auto", "2"]
@@ -424,3 +441,128 @@ def audio_diarize_probe(
             str(stats.get("qa_evaluable_calls", 0)),
         )
     console.print(table)
+
+
+@audio_app.command("diarize-shadow")
+def audio_diarize_shadow(
+    files: list[str] | None = typer.Option(
+        None,
+        "--file",
+        help="Explicit audio file path (repeatable). Uses --pack when omitted.",
+    ),
+    pack: str = typer.Option(
+        "sv_callcenter", "--pack", help="Catalog pack id when --file is omitted"
+    ),
+    candidate: str = typer.Option("sherpa_onnx", "--candidate"),
+    num_speakers: int | None = typer.Option(2, "--num-speakers"),
+    asr_backend: str = typer.Option("faster", "--asr-backend"),
+    asr_model: str = typer.Option("kb-whisper-large", "--asr-model"),
+    device: str = typer.Option("cuda", "--device"),
+    language: str = typer.Option("sv", "--language"),
+    profile: str = typer.Option("callcenter", "--profile"),
+    preprocess_mode: str = typer.Option("callcenter", "--preprocess-mode"),
+    shadow_dir: str | None = typer.Option(None, "--shadow-dir"),
+    output: str | None = typer.Option(None, "--output"),
+    audio_root: str | None = typer.Option(None, "--audio-root"),
+) -> None:
+    """Run privacy-safe P6 shadow diarization batch (heuristic primary vs local candidate)."""
+    from .audio_runner import run_diarization_shadow_batch
+
+    resolved_paths = _resolve_probe_paths(
+        files,
+        pack,
+        audio_root,
+        empty_message="Inga ljudfiler hittades för diarize-shadow.",
+    )
+    payload = run_diarization_shadow_batch(
+        resolved_paths,
+        candidate_backend=candidate,
+        candidate_num_speakers=num_speakers,
+        asr_backend=asr_backend,
+        asr_model=asr_model,
+        device=device,
+        language=language,
+        profile=profile,
+        preprocess_mode=preprocess_mode,
+        shadow_store_dir=shadow_dir,
+    )
+    out = output or _default_output("diarize_shadow")
+    _save_report(out, payload)
+
+    table = Table(title="P6 Shadow Diarization Diff (privacy-safe)")
+    table.add_column("File")
+    table.add_column("Type")
+    table.add_column("OK")
+    table.add_column("dWord%")
+    table.add_column("dTurns")
+    table.add_column("QA Primary->Cand")
+    for row in payload.get("rows", []):
+        delta = row.get("delta") or {}
+        pm = row.get("primary_metrics") or {}
+        cm = row.get("candidate_metrics") or {}
+        dw = delta.get("assigned_word_ratio")
+        dt = delta.get("word_turns")
+        table.add_row(
+            str(row.get("call_ref") or "-"),
+            str(row.get("audio_type") or "-"),
+            "OK" if row.get("candidate_ok") else str(row.get("candidate_error") or "FAIL"),
+            f"{dw * 100:+.1f}pp" if isinstance(dw, int | float) else "-",
+            f"{dt:+d}" if isinstance(dt, int) else "-",
+            f"{pm.get('qa_status')}->{cm.get('qa_status') if cm else '-'}",
+        )
+    console.print(table)
+
+
+@audio_app.command("diarize-init-ref")
+def audio_diarize_init_ref(
+    files: list[str] | None = typer.Option(
+        None,
+        "--file",
+        help="Explicit audio file path (repeatable). Uses --pack when omitted.",
+    ),
+    pack: str = typer.Option(
+        "sv_callcenter", "--pack", help="Catalog pack id when --file is omitted"
+    ),
+    output: str = typer.Option(
+        "data/import/r08_reference_draft.yaml",
+        "--output",
+        help="Gitignored draft ReferenceCall YAML output path",
+    ),
+    asr_backend: str = typer.Option("faster", "--asr-backend"),
+    asr_model: str = typer.Option("kb-whisper-large", "--asr-model"),
+    diarization_backend: str = typer.Option("sherpa_onnx", "--diarization-backend"),
+    num_speakers: int | None = typer.Option(2, "--num-speakers"),
+    device: str = typer.Option("cuda", "--device"),
+    language: str = typer.Option("sv", "--language"),
+    preprocess_mode: str = typer.Option("callcenter", "--preprocess-mode"),
+    split: str = typer.Option("dev", "--split"),
+    allow_tracked_path: bool = typer.Option(
+        False,
+        "--allow-tracked-path",
+        help="Allow writing outside data/import/ (not recommended; avoid committing PII/text)",
+    ),
+    audio_root: str | None = typer.Option(None, "--audio-root"),
+) -> None:
+    """Create an unreviewed local ReferenceCall YAML draft outside Git for R08 annotation."""
+    from .audio_runner import build_reference_call_skeletons
+
+    resolved_paths = _resolve_probe_paths(
+        files,
+        pack,
+        audio_root,
+        empty_message="Inga ljudfiler hittades för diarize-init-ref.",
+    )
+    saved = build_reference_call_skeletons(
+        resolved_paths,
+        output_path=output,
+        asr_backend=asr_backend,
+        asr_model=asr_model,
+        diarization_backend=diarization_backend,
+        num_speakers=num_speakers,
+        device=device,
+        language=language,
+        preprocess_mode=preprocess_mode,
+        split=split,
+        allow_tracked_path=allow_tracked_path,
+    )
+    console.print(f"[green]R08-utkast sparat (granska manuellt före eval):[/green] {saved}")

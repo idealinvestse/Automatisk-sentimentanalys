@@ -88,6 +88,18 @@ class LlmConfig(BaseModel):
         return value
 
 
+class DiarizationRolloutConfig(BaseModel):
+    """Fail-closed rollout configuration for local mono/stereo diarization (P6)."""
+
+    mode: Literal["off", "shadow", "active"] = "off"
+    primary_backend: str = "heuristic"
+    candidate_backend: str = "sherpa_onnx"
+    candidate_num_speakers: int | None = 2
+    approved_audio_types: list[Literal["mono", "stereo"]] = Field(default_factory=list)
+    shadow_all_audio_types: bool = True
+    store_dir: str = ""
+
+
 class ServicesConfig(BaseModel):
     api_enabled: bool = True
     api_host: str = "127.0.0.1"
@@ -149,6 +161,7 @@ class UserConfig(BaseModel):
     asr: AsrDefaults = Field(default_factory=AsrDefaults)
     llm: LlmConfig = Field(default_factory=LlmConfig)
     services: ServicesConfig = Field(default_factory=ServicesConfig)
+    diarization: DiarizationRolloutConfig = Field(default_factory=DiarizationRolloutConfig)
     runtime: RuntimeConfig = Field(default_factory=RuntimeConfig)
     customers: CustomerRegistry = Field(default_factory=CustomerRegistry)
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"

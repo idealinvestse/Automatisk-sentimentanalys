@@ -5,7 +5,8 @@ from __future__ import annotations
 import logging
 import time
 from datetime import UTC, datetime
-from typing import Any
+from pathlib import Path
+from typing import Any, Literal
 
 from .audio_catalog import load_catalog
 from .audio_models import (
@@ -1053,7 +1054,7 @@ def probe_diarization_audio(
         asr_gpu_mb = _read_cuda_peak_mb(asr_gpu_track)
 
         dur = fmt["duration_s"] or getattr(base_transcript, "duration", None)
-        if fmt["duration_s"] is None and isinstance(dur, (int, float)) and dur > 0:
+        if fmt["duration_s"] is None and isinstance(dur, int | float) and dur > 0:
             fmt["duration_s"] = round(float(dur), 3)
 
         for backend_norm in selected_backends:
@@ -1197,7 +1198,7 @@ def probe_diarization_audio(
                             "asr_peak_gpu_mb": asr_gpu_mb,
                             "diar_latency_s": diar_latency_s,
                             "diar_rtf": round(diar_latency_s / row_dur, 4)
-                            if isinstance(row_dur, (int, float)) and row_dur > 0
+                            if isinstance(row_dur, int | float) and row_dur > 0
                             else None,
                             "peak_python_mb": round(peak_bytes / (1024 * 1024), 3),
                             "peak_gpu_mb": peak_gpu_mb,
@@ -1331,3 +1332,241 @@ def probe_diarization_audio(
         "summary": summary,
         "rows": rows,
     }
+
+
+def run_diarization_shadow_batch(
+    audio_paths: list[str],
+    *,
+    candidate_backend: str = "sherpa_onnx",
+    candidate_num_speakers: int | None = 2,
+    primary_backend: str = "heuristic",
+    asr_backend: str = "faster",
+    asr_model: str = "kb-whisper-large",
+    device: str = "cuda",
+    language: str = "sv",
+    profile: str = "callcenter",
+    preprocess_mode: str = "callcenter",
+    shadow_store_dir: str | None = None,
+) -> dict[str, Any]:
+    """Run privacy-safe P6 shadow comparison (single local ASR pass per recording)."""
+    import copy
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from ..diarization_shadow import (
+        ShadowDiarizationConfig,
+        ShadowDiffStore,
+        resolve_effective_diarization_decision,
+        run_local_deterministic_eval,
+        run_shadow_comparison,
+    )
+    from ..transcription.base import add_diarization
+    from ..transcription.router import AsrRouter
+
+    _require_cuda_if_requested(device)
+    cfg = ShadowDiarizationConfig(
+        mode="shadow",
+        primary_backend=primary_backend,
+        candidate_backend=candidate_backend,
+        candidate_num_speakers=candidate_num_speakers,
+        store_dir=shadow_store_dir or "",
+    )
+    store = ShadowDiffStore(store_dir=cfg.store_dir or None)
+    router = AsrRouter()
+    rows: list[dict[str, Any]] = []
+
+    for audio_path in audio_paths:
+        base_tx = router.transcribe(
+            audio_path,
+            provider="local",
+            backend=asr_backend,
+            model_name=asr_model,
+            device=device,
+            language=language,
+            diarize=False,
+            preprocess_mode=preprocess_mode,
+            word_timestamps=True,
+        )
+        decision = resolve_effective_diarization_decision(
+            audio_path,
+            config=cfg,
+            asr_backend=asr_backend,
+            asr_model=asr_model,
+            explicit_num_speakers=None,
+        )
+        primary_tx = add_diarization(
+            copy.deepcopy(base_tx),
+            audio_path,
+            True,
+            None,
+            diarization_backend=decision.primary_backend,
+            device=device,
+        )
+        primary_segs, primary_results = run_local_deterministic_eval(
+            diared_transcript=primary_tx,
+            profile=profile,
+            qa_scorecard="standard_support_v1",
+            device=device,
+        )
+        primary_report = SimpleNamespace(
+            diarization=primary_tx.diarization,
+            segments=primary_segs,
+            results=primary_results,
+        )
+        diff_record = run_shadow_comparison(
+            audio_path=audio_path,
+            primary_transcript=base_tx,
+            primary_report=primary_report,
+            decision=decision,
+            profile=profile,
+            qa_scorecard="standard_support_v1",
+            device=device,
+            store=store,
+            call_ref=Path(audio_path).name,
+        )
+        rows.append(diff_record)
+
+    return {
+        "schema": "diarization_shadow_batch_v1",
+        "timestamp": datetime.now(UTC).isoformat(),
+        "asr_backend": asr_backend,
+        "asr_model": asr_model,
+        "device": device,
+        "language": language,
+        "profile": profile,
+        "preprocess_mode": preprocess_mode,
+        "primary_backend": cfg.primary_backend,
+        "candidate_backend": cfg.candidate_backend,
+        "candidate_num_speakers": cfg.candidate_num_speakers,
+        "n_files": len(audio_paths),
+        "shadow_store_dir": str(store.root_dir),
+        "summary": store.summarize(),
+        "rows": rows,
+    }
+
+
+def _validate_r08_draft_output_path(output_path: Path, *, allow_tracked_path: bool) -> Path:
+    """Enforce that draft ReferenceCall YAML files stay outside tracked repo directories."""
+    out_resolved = output_path.resolve()
+    if allow_tracked_path:
+        return out_resolved
+    repo_root = Path(__file__).resolve().parent.parent.parent
+    try:
+        rel = out_resolved.relative_to(repo_root)
+    except ValueError:
+        return out_resolved
+
+    allowed_root = Path("data") / "import"
+    if (rel == allowed_root or rel.is_relative_to(allowed_root)) and rel.name != ".gitkeep":
+        return out_resolved
+    raise ValueError(
+        f"Refusing to write draft reference YAML inside tracked repo path '{out_resolved}'. "
+        "Use 'data/import/' or a path outside the repository (or pass allow_tracked_path=True)."
+    )
+
+
+def build_reference_call_skeletons(
+    audio_paths: list[str],
+    *,
+    output_path: str | Path,
+    asr_backend: str = "faster",
+    asr_model: str = "kb-whisper-large",
+    diarization_backend: str = "sherpa_onnx",
+    num_speakers: int | None = 2,
+    device: str = "cuda",
+    language: str = "sv",
+    preprocess_mode: str = "callcenter",
+    split: str = "dev",
+    allow_tracked_path: bool = False,
+) -> Path:
+    """Generate an unreviewed R08 ReferenceCall YAML draft outside Git from local audio."""
+    import hashlib
+    from pathlib import Path
+
+    import yaml
+
+    from ..analysis.role_classifier import infer_roles
+    from ..core.word_turns import build_word_turns
+    from ..transcription.router import AsrRouter
+    from .diarization_eval import ReferenceCall, ReferenceTurn
+
+    if split not in {"dev", "test"}:
+        raise ValueError(f"split must be 'dev' or 'test', got {split!r}")
+
+    out_resolved = _validate_r08_draft_output_path(
+        Path(output_path),
+        allow_tracked_path=allow_tracked_path,
+    )
+    _require_cuda_if_requested(device)
+    router = AsrRouter()
+    calls_dump: list[dict[str, Any]] = []
+
+    for audio_path in audio_paths:
+        src_path = Path(audio_path)
+        tx = router.transcribe(
+            audio_path,
+            provider="local",
+            backend=asr_backend,
+            model_name=asr_model,
+            device=device,
+            language=language,
+            diarize=True,
+            num_speakers=num_speakers,
+            diarization_backend=diarization_backend,
+            preprocess_mode=preprocess_mode,
+            word_timestamps=True,
+        )
+        seg_dicts = [s.to_dict() for s in (tx.segments or [])]
+        role_map = infer_roles(seg_dicts)
+        wt = build_word_turns(seg_dicts, role_map=role_map if isinstance(role_map, dict) else None)
+
+        turns: list[dict[str, Any]] = []
+        for idx, turn in enumerate(wt.get("turns") or [], start=1):
+            raw_role = str(turn.get("role") or "unknown").strip().lower()
+            mapped_role: Literal["agent", "customer", "other"] = (
+                "agent"
+                if raw_role == "agent"
+                else ("customer" if raw_role == "customer" else "other")
+            )
+            start_s = float(turn.get("start") if turn.get("start") is not None else 0.0)
+            end_s = float(turn.get("end") if turn.get("end") is not None else start_s)
+            if end_s < start_s:
+                end_s = start_s
+            turns.append(
+                ReferenceTurn(
+                    turn_id=f"t{idx}",
+                    speaker=str(turn.get("speaker") or "UNKNOWN"),
+                    start=round(start_s, 3),
+                    end=round(end_s, 3),
+                    role=mapped_role,
+                    text=str(turn.get("text") or "").strip(),
+                    overlap=bool(turn.get("overlap")),
+                    handover=False,
+                    critical_words=[],
+                    ambiguous=(mapped_role == "other"),
+                ).model_dump(mode="json")
+            )
+
+        call_hash = hashlib.sha256(src_path.name.encode("utf-8")).hexdigest()[:8]
+        call_id = f"{src_path.stem}_{call_hash}"
+        dur = (
+            float(tx.duration) if isinstance(tx.duration, int | float) and tx.duration > 0 else None
+        )
+        ref_call = ReferenceCall(
+            call_id=call_id,
+            recording_type="mono",
+            split=split,  # type: ignore[arg-type]
+            audio_path=str(src_path.resolve()),
+            audio_duration_s=round(dur, 3) if dur is not None else None,
+            turns=[ReferenceTurn.model_validate(t) for t in turns],
+        )
+        calls_dump.append(ref_call.model_dump(mode="json"))
+
+    out_resolved.parent.mkdir(parents=True, exist_ok=True)
+    header = (
+        "# DRAFT R08 ReferenceCall annotations — manual human review required before running diarize-eval; "
+        "DO NOT COMMIT\n"
+    )
+    body = yaml.safe_dump({"calls": calls_dump}, sort_keys=False, allow_unicode=True)
+    out_resolved.write_text(header + body, encoding="utf-8")
+    return out_resolved

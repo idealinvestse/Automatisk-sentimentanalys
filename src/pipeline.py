@@ -79,6 +79,8 @@ class CallAnalysisPipeline:
         customer_id: str | None = None,
         config_fingerprint: str | None = None,
         transcript_hook: Callable[[Transcript], None] | None = None,
+        shadow_config: Any | None = None,
+        shadow_store_dir: str | None = None,
     ) -> None:
         self.sentiment_model = sentiment_model
         self.intent_backend = intent_backend
@@ -105,6 +107,8 @@ class CallAnalysisPipeline:
         self.customer_id = customer_id
         self.config_fingerprint = config_fingerprint
         self.transcript_hook = transcript_hook
+        self.shadow_config = shadow_config
+        self.shadow_store_dir = shadow_store_dir
 
         # Task 3.2.3: profile-driven LLM defaults (callcenter enables by default)
         try:
@@ -378,9 +382,34 @@ class CallAnalysisPipeline:
         Returns:
             CallAnalysisReport with full analysis.
         """
+        import copy
+
+        from .diarization_shadow import (
+            ShadowDiffStore,
+            resolve_effective_diarization_decision,
+            resolve_shadow_config,
+            run_shadow_comparison,
+        )
+
         t0 = time.time()
         status = get_status_reporter()
         status.phase("pipeline", "load_audio", f"Laddar ljud: {audio_path}")
+
+        shadow_decision = None
+        resolved_shadow_cfg = None
+        if self.asr_provider == "local" and run_diarization:
+            resolved_shadow_cfg = resolve_shadow_config(self.shadow_config)
+            explicit_backend = (
+                self.diarization_backend if self._explicit_diarization_backend else None
+            )
+            shadow_decision = resolve_effective_diarization_decision(
+                audio_path,
+                config=resolved_shadow_cfg,
+                asr_backend=self.asr_backend,
+                asr_model=self.asr_model,
+                explicit_backend=explicit_backend,
+                explicit_num_speakers=num_speakers,
+            )
 
         # 1. Transcribe and optionally diarize
         with span("transcribe", backend=self.asr_backend, model=self.asr_model):
@@ -411,7 +440,10 @@ class CallAnalysisPipeline:
                     "preprocess": preprocess,
                     "preprocess_mode": resolved_preprocess_mode,
                 }
-                if self.asr_provider == "local" and self._explicit_diarization_backend:
+                if shadow_decision is not None:
+                    transcribe_kwargs["diarization_backend"] = shadow_decision.effective_backend
+                    transcribe_kwargs["num_speakers"] = shadow_decision.effective_num_speakers
+                elif self.asr_provider == "local" and self._explicit_diarization_backend:
                     transcribe_kwargs["diarization_backend"] = self.diarization_backend
                 transcript = AsrRouter().transcribe(audio_path, **transcribe_kwargs)
                 status.info(
@@ -454,6 +486,12 @@ class CallAnalysisPipeline:
         if has_speech and self.transcript_hook is not None:
             self.transcript_hook(transcript)
 
+        primary_transcript_snapshot = (
+            copy.deepcopy(transcript)
+            if shadow_decision is not None and shadow_decision.run_shadow and has_speech
+            else None
+        )
+
         # --- Fas 4.4.1: Early PII Redaction (before ANY local analyzers or LLM) ---
         transcript.segments, results, _pii_log = self._run_local_analysis(
             transcript.segments,
@@ -466,13 +504,38 @@ class CallAnalysisPipeline:
             status.phase("pipeline", "fas4_enrichment", "Fas 4-enrichment")
             llm_result = self._run_fas4_enrichment(transcript.segments or [], results)
         status.phase("pipeline", "complete", "Analys klar", processing_time_s=proc_time)
-        return self._build_report(
+        report = self._build_report(
             segments=transcript.segments,
             results=results,
             llm_result=llm_result,
             proc_time=proc_time,
             diarization=transcript.diarization,
         )
+
+        if (
+            shadow_decision is not None
+            and shadow_decision.run_shadow
+            and primary_transcript_snapshot is not None
+        ):
+            try:
+                resolved_store_dir = self.shadow_store_dir or (
+                    resolved_shadow_cfg.store_dir if resolved_shadow_cfg is not None else ""
+                )
+                store = ShadowDiffStore(store_dir=resolved_store_dir or None)
+                run_shadow_comparison(
+                    audio_path=audio_path,
+                    primary_transcript=primary_transcript_snapshot,
+                    primary_report=report,
+                    decision=shadow_decision,
+                    profile=self.profile,
+                    qa_scorecard=self.qa_scorecard,
+                    device=self.device,
+                    store=store,
+                )
+            except Exception as exc:
+                logger.warning("P6 shadow comparison skipped cleanly due to error: %s", exc)
+
+        return report
 
     def analyze_segments(
         self,

@@ -649,7 +649,7 @@ class DiarizationPipeline:
             raw_conf = getattr(seg, "confidence", None)
             conf = (
                 round(float(raw_conf), 3)
-                if isinstance(raw_conf, (int, float)) and 0.0 < float(raw_conf) <= 1.0
+                if isinstance(raw_conf, int | float) and 0.0 < float(raw_conf) <= 1.0
                 else 1.0
             )
             segments.append(

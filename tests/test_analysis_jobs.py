@@ -63,15 +63,25 @@ def test_running_job_becomes_interrupted_after_restart(tmp_path: Path) -> None:
 
 
 def test_analysis_job_queue_limit_rejects_overflow(tmp_path: Path) -> None:
-    manager = AnalysisJobManager(tmp_path, max_queued=2)
-    slow_runner = lambda payload: {"degraded": []}  # noqa: E731
-    manager.submit({"segments": [{"text": "a"}]}, slow_runner)
-    manager.submit({"segments": [{"text": "b"}]}, slow_runner)
+    import threading
+
     import pytest
 
-    with pytest.raises(OverflowError):
-        manager.submit({"segments": [{"text": "c"}]}, slow_runner)
-    manager.shutdown()
+    release = threading.Event()
+
+    def slow_runner(_payload: dict[str, object]) -> dict[str, list[object]]:
+        release.wait(timeout=2.0)
+        return {"degraded": []}
+
+    manager = AnalysisJobManager(tmp_path, max_queued=2)
+    manager.submit({"segments": [{"text": "a"}]}, slow_runner)
+    manager.submit({"segments": [{"text": "b"}]}, slow_runner)
+    try:
+        with pytest.raises(OverflowError):
+            manager.submit({"segments": [{"text": "c"}]}, slow_runner)
+    finally:
+        release.set()
+        manager.shutdown()
 
 
 def test_analysis_job_cancel_and_result_edge_cases(tmp_path: Path) -> None:

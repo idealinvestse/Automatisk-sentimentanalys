@@ -63,6 +63,22 @@ def check_asr_schema_default() -> tuple[bool, str]:
     return False, f"AsrDefaults.provider default={default!r} (expected 'local')"
 
 
+def check_diarization_rollout_default() -> tuple[bool, str]:
+    from src.install.config_schema import UserConfig
+
+    cfg = UserConfig().diarization
+    if cfg.mode == "off" and cfg.primary_backend == "heuristic" and cfg.approved_audio_types == []:
+        return (
+            True,
+            "UserConfig.diarization default=off/heuristic (approved_audio_types=[])",
+        )
+    return (
+        False,
+        f"UserConfig.diarization default invalid: mode={cfg.mode!r}, "
+        f"primary={cfg.primary_backend!r}, approved={cfg.approved_audio_types!r}",
+    )
+
+
 def check_production_guards() -> tuple[bool, str]:
     prod = os.environ.get("API_PRODUCTION", "").lower() in {"1", "true", "yes"}
     if not prod:
@@ -148,6 +164,16 @@ def check_runtime_pilot_locks(*, strict: bool) -> tuple[bool, list[str]]:
     else:
         messages.append("OK: user_config asr.provider=local")
 
+    diar_cfg = getattr(cfg, "diarization", None)
+    if diar_cfg is not None:
+        if diar_cfg.mode == "active" and not diar_cfg.approved_audio_types:
+            msg = "user_config diarization.mode=active with empty approved_audio_types"
+            if strict and prod:
+                return False, [f"FAIL: {msg}"]
+            messages.append(f"WARN: {msg}")
+        else:
+            messages.append(f"OK: user_config diarization.mode={diar_cfg.mode}")
+
     return True, messages
 
 
@@ -174,6 +200,7 @@ def main() -> int:
         check_anonymize_default,
         check_llm_enabled_profiles_anonymize,
         check_asr_schema_default,
+        check_diarization_rollout_default,
         check_production_guards,
     ):
         ok, msg = check()

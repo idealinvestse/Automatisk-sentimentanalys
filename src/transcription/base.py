@@ -89,10 +89,10 @@ def add_diarization(
     if not diarize:
         return transcript
 
+    backend = _resolve_diarization_backend(diarization_backend)
     try:
         from ..diarization import DiarizationPipeline
 
-        backend = _resolve_diarization_backend(diarization_backend)
         dp_kwargs: dict[str, Any] = {"backend": backend}
         if device is not None:
             dp_kwargs["device"] = device
@@ -108,6 +108,18 @@ def add_diarization(
         # Re-convert assigned segment dicts to Segment objects
         updated_segments = [Segment.from_dict(s_dict) for s_dict in assigned_dicts]
 
+        diar_payload = diar_result.to_dict()
+        actual_backend = getattr(diar_result, "backend", None)
+        if backend != "heuristic" and (
+            actual_backend == "failed"
+            or (
+                actual_backend == "heuristic"
+                and getattr(diar_result, "speaker_assigned", None) is False
+            )
+        ):
+            diar_payload.setdefault("fallback_backend", "heuristic")
+            diar_payload.setdefault("fallback_from", backend)
+
         logger.info(
             "Diarization added | speakers=%d | segments=%d",
             diar_result.num_speakers,
@@ -116,13 +128,39 @@ def add_diarization(
         return replace(
             transcript,
             segments=updated_segments,
-            diarization=diar_result.to_dict(),
+            diarization=diar_payload,
         )
     except Exception as e:
-        logger.warning("Diarization failed: %s. Continuing without speaker labels.", e)
+        logger.warning("Diarization failed: %s. Falling back safely to UNKNOWN.", e)
+        from ..core.word_turns import assign_speakers_to_word_dicts
+
+        fallback_dicts = [s.to_dict() for s in transcript.segments]
+        for seg_dict in fallback_dicts:
+            seg_dict["speaker"] = "UNKNOWN"
+            seg_dict["speaker_confidence"] = 0.0
+            seg_dict["speaker_source"] = "vad_unassigned"
+            seg_dict["speaker_reason"] = "diarization_failed_fallback"
+            seg_dict["overlap"] = False
+            seg_dict.pop("overlap_speakers", None)
+        assign_speakers_to_word_dicts(
+            fallback_dicts,
+            [],
+            backend="failed",
+            speaker_assigned=False,
+            reason="diarization_failed_fallback",
+        )
+        updated_segments = [Segment.from_dict(s_dict) for s_dict in fallback_dicts]
         return replace(
             transcript,
-            diarization={"error": str(e), "backend": "failed"},
+            segments=updated_segments,
+            diarization={
+                "error": str(e),
+                "backend": "failed",
+                "fallback_backend": "heuristic",
+                "fallback_from": backend,
+                "speaker_assigned": False,
+                "reason": "diarization_failed_fallback",
+            },
         )
 
 
