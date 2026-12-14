@@ -595,7 +595,7 @@ export interface paths {
         post?: never;
         /**
          * Delete Call
-         * @description Delete a saved call.
+         * @description Delete a saved call and every analysis-job artifact for it (AUD-08).
          */
         delete: operations["delete_call_calls__call_id__delete"];
         options?: never;

@@ -16,7 +16,12 @@ from ...customers import CustomerContext
 from ...pipeline import CallAnalysisPipeline
 from ...profiles import resolve_profile
 from ..call_persistence import customer_ref, get_call_store, persist_call_artifact, report_as_dict
-from ..call_store import call_idempotency_key
+from ..call_store import (
+    IdempotencyConflictError,
+    call_idempotency_key,
+    content_fingerprint,
+    new_call_id,
+)
 from ..dependencies import (
     create_pipeline,
     get_alert_engine,
@@ -161,9 +166,12 @@ async def create_analysis_job(
             status_code=400, detail="Idempotency-Key must be at most 128 characters"
         )
     customer = _resolve_pipeline_customer(req)
+    # AUD-09: honour the caller's explicit LLM switches instead of forcing
+    # them on after accepting them in the request schema.
+    llm_requested = bool(req.use_mistral_llm or req.deep_analysis)
     policy = apply_customer_policy(
         customer,
-        requested_llm_enabled=True,
+        requested_llm_enabled=llm_requested,
         requested_llm_provider="lmstudio",
         requested_profile=req.profile,
     )
@@ -187,64 +195,124 @@ async def create_analysis_job(
     payload["segments"] = redacted_segments
     payload["profile"] = policy.analyzer_profile
     store = get_call_store(request)
-    persist_call_artifact(
-        store,
-        status="transcribed",
-        call_id=req.call_id,
-        transcript={"segments": redacted_segments},
-        customer=customer,
-        original_filename=req.original_filename,
-        route="analysis_jobs",
+    manager = request.app.state.analysis_jobs
+
+    # AUD-06/10: compute stable request & content fingerprints BEFORE assigning
+    # an ephemeral server call_id so retries match reliably while different
+    # payloads on the same Idempotency-Key return 409 Conflict.
+    transcript_payload = {"segments": redacted_segments}
+    input_fp = content_fingerprint(transcript_payload)
+    request_fp = content_fingerprint(
+        {
+            "segments": redacted_segments,
+            "profile": policy.analyzer_profile,
+            "selected_analyzers": req.selected_analyzers,
+            "sentiment_model": req.sentiment_model,
+            "use_mistral_llm": req.use_mistral_llm,
+            "llm_model": req.llm_model,
+            "deep_analysis": req.deep_analysis,
+            "original_filename": req.original_filename,
+            "call_id": req.call_id,
+        }
     )
+    call_key = call_idempotency_key(
+        policy.customer_id,
+        req.original_filename or "",
+        policy.config_fingerprint,
+    )
+    job_key = (
+        idempotency_key
+        if idempotency_key
+        else (f"call:{call_key}:{request_fp[:16]}" if call_key else None)
+    )
+    pre_existing = manager.find_by_idempotency(job_key) if job_key else None
+
+    existing_call: dict[str, Any] | None = None
+    if call_key:
+        for cand in store.find_all_by_idempotency(call_key):
+            if cand.get("input_fingerprint") == input_fp:
+                existing_call = cand
+                break
+    resolved_call_id = (
+        req.call_id
+        or (pre_existing.meta.get("call_id") if pre_existing is not None else None)
+        or (existing_call or {}).get("id")
+        or new_call_id()
+    )
+    payload["call_id"] = resolved_call_id
+    computed_report: dict[str, dict[str, Any] | None] = {"value": None}
 
     def _runner(job_payload: dict[str, Any]) -> dict[str, Any]:
+        llm_allowed = policy.llm_enabled is not False
         pipe = create_pipeline(
             cache=cache,
             profile=policy.analyzer_profile,
             sentiment_model=job_payload.get("sentiment_model"),
             device="cpu",
-            use_mistral_llm=True,
+            use_mistral_llm=llm_allowed and bool(job_payload.get("use_mistral_llm")),
             llm_model=job_payload.get("llm_model"),
-            deep_analysis=True,
-            provider="lmstudio",
+            deep_analysis=llm_allowed and bool(job_payload.get("deep_analysis")),
+            provider=policy.llm_provider or "lmstudio",
             qa_scorecard=policy.qa_scorecard,
             customer_id=policy.customer_id,
             config_fingerprint=policy.config_fingerprint,
         )
+        apply_llm_ceiling(pipe, policy)
         report = pipe.analyze_segments(
             job_payload["segments"],
             job_payload.get("selected_analyzers"),
         )
+        computed_report["value"] = report_as_dict(report)
+        return _report_to_pipeline_response(
+            report,
+            customer=customer,
+            call_id=resolved_call_id,
+            persisted=False,
+        ).model_dump(mode="json")
+
+    def _commit(result_dict: dict[str, Any]) -> dict[str, Any]:
+        # AUD-07/08: invoked atomically inside AnalysisJobManager._run under
+        # manager._lock ONLY when not cancelled and not deleted.
         stored = persist_call_artifact(
             store,
             status="completed",
-            call_id=req.call_id,
-            transcript={"segments": job_payload["segments"]},
-            report=report_as_dict(report),
+            call_id=resolved_call_id,
+            transcript=transcript_payload,
+            report=computed_report["value"] or {},
             customer=customer,
             original_filename=req.original_filename,
             route="analysis_jobs",
         )
-        return _report_to_pipeline_response(
-            report,
-            customer=customer,
-            call_id=stored.get("id"),
-            persisted=True,
-        ).model_dump(mode="json")
+        return {**result_dict, "call_id": stored.get("id"), "persisted": True}
 
-    job_key = idempotency_key or call_idempotency_key(
-        policy.customer_id,
-        req.original_filename or "",
-        policy.config_fingerprint,
-    )
     try:
-        job = request.app.state.analysis_jobs.submit(
+        # AUD-11: queue admission (reservation) happens BEFORE any call
+        # record is persisted, so a 429 or 409 leaves no orphan call behind.
+        job = manager.submit(
             payload,
             _runner,
             idempotency_key=job_key,
+            payload_fingerprint=request_fp,
+            call_id=resolved_call_id,
+            on_commit=_commit,
         )
     except OverflowError as exc:
         raise HTTPException(status_code=429, detail="Analysis job queue is full") from exc
+    except IdempotencyConflictError as exc:
+        raise HTTPException(
+            status_code=409, detail="Idempotency-Key reused with different payload"
+        ) from exc
+    if pre_existing is not None and pre_existing.job_id == job.job_id:
+        return AnalysisJobStatusResponse(**job.to_dict())
+    persist_call_artifact(
+        store,
+        status="transcribed",
+        call_id=resolved_call_id,
+        transcript=transcript_payload,
+        customer=customer,
+        original_filename=req.original_filename,
+        route="analysis_jobs",
+    )
     return AnalysisJobStatusResponse(**job.to_dict())
 
 

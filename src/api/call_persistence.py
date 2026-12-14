@@ -9,7 +9,7 @@ from typing import Any
 from fastapi import Request
 
 from ..customers import CustomerContext
-from .call_store import CallStore, call_idempotency_key, new_call_id
+from .call_store import CallStore, call_idempotency_key, content_fingerprint, new_call_id
 from .schemas import CustomerRef
 from .settings import get_api_settings
 
@@ -87,7 +87,29 @@ def persist_call_artifact(
     fingerprint = customer.config_fingerprint if customer is not None else None
     customer_id = customer.customer_id if customer is not None else None
     key = call_idempotency_key(customer_id, source, fingerprint)
-    existing = store.find_by_idempotency(key) if key else None
+    # AUD-06: content-scoped reuse. Same key + same transcript reuses the
+    # call; same key + different transcript is a NEW call, never a merge of
+    # the new transcript with the old report. Report-only updates (no
+    # transcript) reuse the first matching call.
+    input_fp = content_fingerprint(transcript) if transcript is not None else None
+    existing: dict[str, Any] | None = store.get(call_id) if call_id else None
+    if existing is None and call_id is None and key:
+        candidates = store.find_all_by_idempotency(key)
+        if input_fp is not None:
+            for cand in candidates:
+                cand_fp = cand.get("input_fingerprint")
+                if cand_fp == input_fp:
+                    existing = cand
+                    break
+                if (
+                    cand_fp is None
+                    and cand.get("transcript") is not None
+                    and content_fingerprint(cand["transcript"]) == input_fp
+                ):
+                    existing = cand
+                    break
+        elif candidates:
+            existing = candidates[0]
     resolved_id = call_id or (existing or {}).get("id") or new_call_id()
     meta = dict(extra_meta or {})
     if customer is not None:
@@ -105,6 +127,7 @@ def persist_call_artifact(
             "status": status,
             "customer_id": customer_id,
             "idempotency_key": key,
+            "input_fingerprint": input_fp,
             "transcript": transcript,
             "report": report,
             "meta": meta,

@@ -96,8 +96,12 @@ async def create_call(body: CallUpsertRequest, request: Request) -> dict[str, An
 
 @router.delete("/{call_id}")
 async def delete_call(call_id: str, request: Request) -> dict[str, Any]:
-    """Delete a saved call."""
-    ok = _store(request).delete(call_id)
-    if not ok:
+    """Delete a saved call and every analysis-job artifact for it (AUD-08)."""
+    store = _store(request)
+    if store.get(call_id) is None:
         raise HTTPException(status_code=404, detail="Call not found")
+    manager = getattr(request.app.state, "analysis_jobs", None)
+    if manager is not None:
+        manager.delete_by_call_id(call_id)
+    store.delete(call_id)
     return {"id": call_id, "deleted": True}

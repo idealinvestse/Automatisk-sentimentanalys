@@ -8,6 +8,7 @@ import logging
 import re
 import threading
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -24,6 +25,16 @@ def _utc_now() -> str:
 def new_call_id() -> str:
     """Issue a server-owned stable call identifier."""
     return uuid.uuid4().hex
+
+
+def content_fingerprint(payload: Any) -> str:
+    """Stable SHA-256 fingerprint of canonical JSON content (AUD-06)."""
+    canonical = json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+class IdempotencyConflictError(ValueError):
+    """An idempotency key was reused with different content."""
 
 
 def call_idempotency_key(
@@ -70,6 +81,18 @@ class CallStore:
         provenance = (
             {**existing_prov, **incoming_prov} if incoming_prov is not None else existing_prov
         )
+        existing_status = (existing or {}).get("status")
+        incoming_status = payload.get("status")
+        # AUD-10/11 lifecycle guard: a late "transcribed" write (persisted
+        # after queue admission) must never downgrade a finished call.
+        if incoming_status == "transcribed" and existing_status in {
+            "completed",
+            "completed_degraded",
+            "failed",
+        }:
+            incoming_status = existing_status
+            if payload.get("report") is None:
+                payload = {**payload, "report": (existing or {}).get("report")}
         doc = {
             "id": call_id,
             "created_at": created_at,
@@ -77,7 +100,9 @@ class CallStore:
             "customer_id": payload.get("customer_id")
             if payload.get("customer_id") is not None
             else (existing or {}).get("customer_id"),
-            "status": payload.get("status") or (existing or {}).get("status") or "completed",
+            "status": incoming_status or existing_status or "completed",
+            "input_fingerprint": payload.get("input_fingerprint")
+            or (existing or {}).get("input_fingerprint"),
             "idempotency_key": payload.get("idempotency_key")
             or (existing or {}).get("idempotency_key"),
             "transcript": payload.get("transcript")
@@ -117,6 +142,21 @@ class CallStore:
                     continue
         items.sort(key=lambda x: x[0], reverse=True)
         return [doc for _, doc in items[:limit]]
+
+    def find_all_by_idempotency(self, key: str | None) -> Sequence[dict[str, Any]]:
+        """Return every stored call carrying an idempotency key (AUD-06)."""
+        if not key:
+            return []
+        out: list[dict[str, Any]] = []
+        with self._lock:
+            for path in self._root.glob("*.json"):
+                try:
+                    loaded: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError):
+                    continue
+                if loaded.get("idempotency_key") == key:
+                    out.append(loaded)
+        return out
 
     def find_by_idempotency(self, key: str | None) -> dict[str, Any] | None:
         """Return the stored call matching an idempotency key.

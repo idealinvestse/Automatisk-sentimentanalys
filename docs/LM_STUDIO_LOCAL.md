@@ -141,10 +141,11 @@ För längre transkriptioner används beständiga bakgrundsjobb:
 Jobbegenskaper:
 
 - Payloadgräns 2 MiB, segmentgräns dokumenterad i API-schemat
-- SQLite-backad lagring av status/resultat (ingen råljud)
-- Idempotens-nyckel via `Idempotency-Key`-header
-- Restart-återhämtning: körande jobb markeras `interrupted`, inte `completed`
-- Sena resultat från avbrutna jobb kasseras
+- JSON-filbaserad lagring av status/indata/resultat under `analysis_jobs/` (ingen råljud); SQLite-utvärdering är ett separat framtida steg (S6)
+- Idempotens-nyckel via `Idempotency-Key`-header; samma nyckel med ändrat innehåll ger HTTP 409 och samma filnamn med nytt innehåll skapar ett nytt samtal i stället för att blandas med en gammal rapport (AUD-06)
+- Restart-återhämtning: körande jobb markeras `interrupted`, inte `completed`, och kvarlämnade indatafiler städas bort (AUD-13)
+- Sena resultat från avbrutna jobb kasseras och publiceras aldrig i samtalshistoriken (AUD-07); `use_mistral_llm`/`deep_analysis` respekteras (AUD-09)
+- Köreservation sker före samtalspersistens (429 lämnar ingen post) och misslyckad jobbregistrering rullas tillbaka (AUD-11/AUD-12); radering av ett samtal tar även bort dess jobbstatus/indata/resultat (AUD-08)
 - Max 1 samtidig lokal inferens
 
 Tillstånd: `queued`, `running`, `cancel_requested`, `cancelled`, `completed`,

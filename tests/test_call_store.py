@@ -236,6 +236,87 @@ def test_persist_call_artifact_idempotent_and_transcript_before_report(tmp_path)
     assert failed["provenance"]["fail_reason"] == "asr_empty_transcript"
 
 
+def test_same_filename_different_content_never_mixes_report(tmp_path) -> None:
+    """AUD-06: reused filename with new transcript must not inherit old report."""
+    store = CallStore(tmp_path)
+    customer = CustomerContext(
+        customer_id="0042",
+        display_name="Testkund AB",
+        analyzer_profile="callcenter",
+        qa_scorecard="standard_support_v1",
+        asr=CustomerAsrPolicy(),
+        llm=CustomerLlmPolicy(),
+        registry_version=1,
+        config_fingerprint="fp-1",
+        source_filename="kund-0042_a.wav",
+    )
+    first = persist_call_artifact(
+        store,
+        status="completed",
+        transcript={"segments": [{"text": "one"}]},
+        report={"mode": "one"},
+        customer=customer,
+        original_filename="kund-0042_a.wav",
+        route="analyze_pipeline",
+    )
+    second = persist_call_artifact(
+        store,
+        status="transcribed",
+        transcript={"segments": [{"text": "two"}]},
+        customer=customer,
+        original_filename="kund-0042_a.wav",
+        route="analysis_jobs",
+    )
+    assert second["id"] != first["id"]
+    old = store.get(first["id"])
+    assert old is not None
+    assert old["transcript"]["segments"][0]["text"] == "one"
+    assert old["report"] == {"mode": "one"}
+    # Identical retry reuses the second call (no duplicate).
+    retry = persist_call_artifact(
+        store,
+        status="transcribed",
+        transcript={"segments": [{"text": "two"}]},
+        customer=customer,
+        original_filename="kund-0042_a.wav",
+        route="analysis_jobs",
+    )
+    assert retry["id"] == second["id"]
+    assert len(store.list(limit=10)) == 2
+
+
+def test_persist_call_artifact_explicit_call_id_keeps_its_own_created_at(tmp_path) -> None:
+    store = CallStore(tmp_path)
+    first = persist_call_artifact(
+        store,
+        status="completed",
+        call_id="call-a",
+        transcript={"segments": [{"text": "one"}]},
+        report={"mode": "one"},
+        original_filename="shared.wav",
+        route="analysis_jobs",
+    )
+    second_transcribed = persist_call_artifact(
+        store,
+        status="transcribed",
+        call_id="call-b",
+        transcript={"segments": [{"text": "two"}]},
+        original_filename="shared.wav",
+        route="analysis_jobs",
+    )
+    second_completed = persist_call_artifact(
+        store,
+        status="completed",
+        call_id="call-b",
+        transcript={"segments": [{"text": "two"}]},
+        report={"mode": "two"},
+        original_filename="shared.wav",
+        route="analysis_jobs",
+    )
+    assert second_completed["created_at"] == second_transcribed["created_at"]
+    assert second_completed["created_at"] != first["created_at"] or first["id"] != "call-b"
+
+
 def test_call_store_merges_meta_without_dropping_customer(tmp_path) -> None:
     store = CallStore(tmp_path)
     call_id = new_call_id()
