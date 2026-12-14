@@ -348,6 +348,96 @@ export interface ResolutionProbabilityResult {
   factors: Record<string, unknown>;
 }
 
+export interface TrackedNeedPayload {
+  need_id: string;
+  topic_key: string;
+  summary?: string | null;
+  label?: string | null;
+  opening_turn: string;
+  affected_turns: string[];
+  status: string;
+  action_taken?: string | null;
+  action_turns: string[];
+  owner?: boolean | null;
+  contact_channel?: string | null;
+  timeframe?: boolean | null;
+  remaining_obstacle?: string | null;
+  evidence_refs: CoachingEvidenceRefPayload[];
+}
+
+export interface PhaseTransitionPayload {
+  turn_id: string;
+  role: "agent" | "customer" | "unknown";
+  phase: string;
+  previous_phase?: string | null;
+  returned_to_earlier_phase: boolean;
+  need_ids: string[];
+  event: string;
+}
+
+export interface ControlDimensionPayload {
+  status: "passed" | "failed" | "not_applicable" | "not_evaluable";
+  reason: string;
+  countercheck_applied?: string | null;
+  turn_ids: string[];
+  evidence_refs: CoachingEvidenceRefPayload[];
+}
+
+export interface ConversationControlResult {
+  method_version: string;
+  status: "evaluated" | "partial" | "not_evaluable";
+  transcript_completeness: "complete" | "missing_opening" | "partial_history";
+  ending_type: string;
+  has_verified_agent: boolean;
+  needs: TrackedNeedPayload[];
+  needs_count: number;
+  open_needs_count: number;
+  returned_to_earlier_phase: boolean;
+  phase_timeline: PhaseTransitionPayload[];
+  repeated_question_review: boolean;
+  progression_evidence: string[];
+  dimensions: Record<string, ControlDimensionPayload>;
+  what_is_missing: string[];
+  llm_enrichment?: Record<string, unknown> | null;
+}
+
+export interface HandoverAssessmentPayload {
+  applicable: boolean;
+  status: "passed" | "failed" | "not_applicable" | "not_evaluable";
+  warm_handover: boolean;
+  context_transferred: boolean;
+  customer_informed: boolean;
+  evidence_refs: CoachingEvidenceRefPayload[];
+}
+
+export interface CallClosureResult {
+  method_version: string;
+  status: "evaluated" | "partial" | "not_evaluable";
+  transcript_completeness: "complete" | "missing_opening" | "partial_history";
+  ending_type: string;
+  normal_closing_status: "passed" | "failed" | "not_applicable" | "not_evaluable";
+  closure_status: string;
+  closure_reason: string;
+  closing_penalty: boolean;
+  resolution_status:
+    | "confirmed_resolved"
+    | "agent_reported"
+    | "partially_resolved"
+    | "pending"
+    | "unresolved"
+    | "not_evaluable";
+  confirmed_resolved: boolean;
+  needs_total: number;
+  open_needs_count: number;
+  open_need_ids: string[];
+  needs_summary: Array<Record<string, unknown>>;
+  ownership: Record<string, unknown>;
+  handover_assessment: HandoverAssessmentPayload;
+  evidence_refs: CoachingEvidenceRefPayload[];
+  what_is_missing: string[];
+  llm_enrichment?: Record<string, unknown> | null;
+}
+
 export interface JourneyStage {
   stage: string;
   start: number;
@@ -430,6 +520,8 @@ export interface AnalyzerResults {
   active_listening?: ActiveListeningResult | null;
   empathy?: EmpathyResult | null;
   resolution_probability?: ResolutionProbabilityResult | null;
+  conversation_control?: ConversationControlResult | null;
+  call_closure?: CallClosureResult | null;
   multi_turn_journey?: MultiTurnJourneyResult | null;
   upsell_opportunity?: UpsellResult | null;
   dialect_sensitivity?: DialectSensitivityResult | null;

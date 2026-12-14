@@ -1041,6 +1041,113 @@ class ResolutionProbabilityResult(BaseModel):
     factors: dict[str, Any] = Field(default_factory=dict)
 
 
+class TrackedNeedPayload(BaseModel):
+    """Per-need tracking entry with local ID and evidence anchor (PR 07)."""
+
+    need_id: str
+    topic_key: str
+    summary: str | None = None
+    label: str | None = None
+    opening_turn: str
+    affected_turns: list[str] = Field(default_factory=list)
+    status: str = "unresolved"
+    action_taken: str | None = None
+    action_turns: list[str] = Field(default_factory=list)
+    owner: bool | None = None
+    contact_channel: str | None = None
+    timeframe: bool | None = None
+    remaining_obstacle: str | None = None
+    evidence_refs: list[CoachingEvidenceRefPayload] = Field(default_factory=list)
+
+
+class PhaseTransitionPayload(BaseModel):
+    """Ordered conversation phase step allowing controlled backtracking (PR 07)."""
+
+    turn_id: str
+    role: Literal["agent", "customer", "unknown"] = "unknown"
+    phase: str
+    previous_phase: str | None = None
+    returned_to_earlier_phase: bool = False
+    need_ids: list[str] = Field(default_factory=list)
+    event: str = "utterance"
+
+
+class ControlDimensionPayload(BaseModel):
+    """Evaluated status, countercheck marker, and turn evidence for one control dimension."""
+
+    status: Literal["passed", "failed", "not_applicable", "not_evaluable"]
+    reason: str
+    countercheck_applied: str | None = None
+    turn_ids: list[str] = Field(default_factory=list)
+    evidence_refs: list[CoachingEvidenceRefPayload] = Field(default_factory=list)
+
+
+class ConversationControlResult(BaseModel):
+    """Typed output from the `conversation_control` analyzer (PR 07)."""
+
+    method_version: str = "conversation_control_v1"
+    status: Literal["evaluated", "partial", "not_evaluable"] = "not_evaluable"
+    transcript_completeness: Literal["complete", "missing_opening", "partial_history"] = "complete"
+    ending_type: str = "normal"
+    has_verified_agent: bool = False
+    needs: list[TrackedNeedPayload] = Field(default_factory=list)
+    needs_count: int = 0
+    open_needs_count: int = 0
+    returned_to_earlier_phase: bool = False
+    phase_timeline: list[PhaseTransitionPayload] = Field(default_factory=list)
+    repeated_question_review: bool = False
+    progression_evidence: list[str] = Field(default_factory=list)
+    dimensions: dict[str, ControlDimensionPayload] = Field(default_factory=dict)
+    what_is_missing: list[str] = Field(default_factory=list)
+    llm_enrichment: dict[str, Any] | None = None
+
+
+class HandoverAssessmentPayload(BaseModel):
+    """Separate handover quality assessment for transferred calls (PR 07)."""
+
+    applicable: bool = False
+    status: Literal["passed", "failed", "not_applicable", "not_evaluable"] = "not_applicable"
+    warm_handover: bool = False
+    context_transferred: bool = False
+    customer_informed: bool = False
+    evidence_refs: list[CoachingEvidenceRefPayload] = Field(default_factory=list)
+
+
+class CallClosureResult(BaseModel):
+    """Typed output from the `call_closure` analyzer (PR 07)."""
+
+    method_version: str = "call_closure_v1"
+    status: Literal["evaluated", "partial", "not_evaluable"] = "not_evaluable"
+    transcript_completeness: Literal["complete", "missing_opening", "partial_history"] = "complete"
+    ending_type: str = "normal"
+    normal_closing_status: Literal["passed", "failed", "not_applicable", "not_evaluable"] = (
+        "not_evaluable"
+    )
+    closure_status: str = "not_evaluable"
+    closure_reason: str = ""
+    closing_penalty: bool = False
+    resolution_status: Literal[
+        "confirmed_resolved",
+        "agent_reported",
+        "partially_resolved",
+        "pending",
+        "unresolved",
+        "not_evaluable",
+    ] = "not_evaluable"
+    confirmed_resolved: bool = False
+    needs_total: int = 0
+    open_needs_count: int = 0
+    open_need_ids: list[str] = Field(default_factory=list)
+    needs_summary: list[dict[str, Any]] = Field(default_factory=list)
+    ownership: dict[str, Any] = Field(default_factory=dict)
+    handover_assessment: HandoverAssessmentPayload = Field(
+        default_factory=HandoverAssessmentPayload
+    )
+    evidence_refs: list[CoachingEvidenceRefPayload] = Field(default_factory=list)
+    what_is_missing: list[str] = Field(default_factory=list)
+    llm_enrichment: dict[str, Any] | None = None
+
+
 class JourneyStage(BaseModel):
     stage: str
     start: float = 0.0
@@ -1145,6 +1252,8 @@ class AnalyzerResults(BaseModel):
     active_listening: ActiveListeningResult | None = None
     empathy: EmpathyResult | UnavailableResult | None = None
     resolution_probability: ResolutionProbabilityResult | None = None
+    conversation_control: ConversationControlResult | None = None
+    call_closure: CallClosureResult | None = None
     multi_turn_journey: MultiTurnJourneyResult | None = None
     upsell_opportunity: UpsellResult | None = None
     dialect_sensitivity: DialectSensitivityResult | None = None
@@ -1401,6 +1510,10 @@ def build_analyzer_results(results: dict[str, Any]) -> AnalyzerResults:
         resolution_probability=_safe_parse(
             ResolutionProbabilityResult, results.get("resolution_probability")
         ),
+        conversation_control=_safe_parse(
+            ConversationControlResult, results.get("conversation_control")
+        ),
+        call_closure=_safe_parse(CallClosureResult, results.get("call_closure")),
         multi_turn_journey=_safe_parse(MultiTurnJourneyResult, results.get("multi_turn_journey")),
         upsell_opportunity=_safe_parse(UpsellResult, results.get("upsell_opportunity")),
         dialect_sensitivity=_safe_parse(

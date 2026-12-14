@@ -175,6 +175,61 @@ class ActiveListeningSchema(BaseModel):
     tips: list[str] = Field(default_factory=list)
 
 
+class ConversationControlSchema(BaseModel):
+    """Typed output contract for ``conversation_control`` analyzer (PR 07)."""
+
+    model_config = ConfigDict(extra="allow")
+
+    method_version: str
+    status: Literal["evaluated", "partial", "not_evaluable"]
+    transcript_completeness: Literal["complete", "missing_opening", "partial_history"]
+    ending_type: str
+    has_verified_agent: bool
+    needs: list[dict[str, Any]] = Field(default_factory=list)
+    needs_count: int = Field(default=0, ge=0)
+    open_needs_count: int = Field(default=0, ge=0)
+    returned_to_earlier_phase: bool = False
+    phase_timeline: list[dict[str, Any]] = Field(default_factory=list)
+    repeated_question_review: bool = False
+    progression_evidence: list[str] = Field(default_factory=list)
+    dimensions: dict[str, Any] = Field(default_factory=dict)
+    what_is_missing: list[str] = Field(default_factory=list)
+    llm_enrichment: dict[str, Any] | None = None
+
+
+class CallClosureSchema(BaseModel):
+    """Typed output contract for ``call_closure`` analyzer (PR 07)."""
+
+    model_config = ConfigDict(extra="allow")
+
+    method_version: str
+    status: Literal["evaluated", "partial", "not_evaluable"]
+    transcript_completeness: Literal["complete", "missing_opening", "partial_history"]
+    ending_type: str
+    normal_closing_status: Literal["passed", "failed", "not_applicable", "not_evaluable"]
+    closure_status: str
+    closure_reason: str
+    closing_penalty: bool = False
+    resolution_status: Literal[
+        "confirmed_resolved",
+        "agent_reported",
+        "partially_resolved",
+        "pending",
+        "unresolved",
+        "not_evaluable",
+    ]
+    confirmed_resolved: bool = False
+    needs_total: int = Field(default=0, ge=0)
+    open_needs_count: int = Field(default=0, ge=0)
+    open_need_ids: list[str] = Field(default_factory=list)
+    needs_summary: list[dict[str, Any]] = Field(default_factory=list)
+    ownership: dict[str, Any] = Field(default_factory=dict)
+    handover_assessment: dict[str, Any] = Field(default_factory=dict)
+    evidence_refs: list[dict[str, Any]] = Field(default_factory=list)
+    what_is_missing: list[str] = Field(default_factory=list)
+    llm_enrichment: dict[str, Any] | None = None
+
+
 def _register_builtin_schemas() -> None:
     AnalyzerResultRegistry.register("empathy", EmpathyResult)
     AnalyzerResultRegistry.register("customer_effort", CustomerEffortResult)
@@ -188,6 +243,8 @@ def _register_builtin_schemas() -> None:
     AnalyzerResultRegistry.register("trajectory", TrajectoryResult)
     AnalyzerResultRegistry.register("role", RoleResult)
     AnalyzerResultRegistry.register("active_listening", ActiveListeningSchema)
+    AnalyzerResultRegistry.register("conversation_control", ConversationControlSchema)
+    AnalyzerResultRegistry.register("call_closure", CallClosureSchema)
 
 
 def get_typed_result(

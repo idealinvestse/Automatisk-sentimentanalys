@@ -235,6 +235,29 @@ PROFILE_SPECS: dict[str, dict] = {
             "anonymize_before_llm": True,
         },
     },
+    "coaching_support_v2": {
+        "model": _get_callcenter_model(),
+        "max_length": 384,
+        "cleaning": {
+            "normalize_whitespace": True,
+            "normalize_swedish": True,
+            "remove_urls": True,
+            "remove_hashtags": False,
+            "remove_usernames": False,
+            "strip_html": False,
+            "unescape_html": False,
+            "map_emojis": True,
+            "lowercase": False,
+        },
+        "lexicon_file": "data/sensaldo_lexicon.csv",
+        "lexicon_weight": 0.25,
+        "llm": {
+            "enabled": True,
+            "default_model": "mistralai/mistral-medium-3-5",
+            "cost_budget_per_call": 0.06,
+            "anonymize_before_llm": True,
+        },
+    },
     "teknisk_support": {
         "model": DEFAULT_MODEL,
         "max_length": 384,
@@ -281,6 +304,7 @@ SOURCE_TO_PROFILE = {
     "complaint": "complaint",
     "support": "support",
     "teknisk_support": "teknisk_support",
+    "coaching_support_v2": "coaching_support_v2",
 }
 
 DATATYPE_TO_PROFILE = {

@@ -3611,6 +3611,26 @@
               }
             ]
           },
+          "conversation_control": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ConversationControlResult"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "call_closure": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CallClosureResult"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "multi_turn_journey": {
             "anyOf": [
               {
@@ -4661,6 +4681,146 @@
         "title": "CallAssignmentRequest",
         "description": "Operator update payload for PATCH /calls/{call_id}/assignment."
       },
+      "CallClosureResult": {
+        "properties": {
+          "method_version": {
+            "type": "string",
+            "title": "Method Version",
+            "default": "call_closure_v1"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "evaluated",
+              "partial",
+              "not_evaluable"
+            ],
+            "title": "Status",
+            "default": "not_evaluable"
+          },
+          "transcript_completeness": {
+            "type": "string",
+            "enum": [
+              "complete",
+              "missing_opening",
+              "partial_history"
+            ],
+            "title": "Transcript Completeness",
+            "default": "complete"
+          },
+          "ending_type": {
+            "type": "string",
+            "title": "Ending Type",
+            "default": "normal"
+          },
+          "normal_closing_status": {
+            "type": "string",
+            "enum": [
+              "passed",
+              "failed",
+              "not_applicable",
+              "not_evaluable"
+            ],
+            "title": "Normal Closing Status",
+            "default": "not_evaluable"
+          },
+          "closure_status": {
+            "type": "string",
+            "title": "Closure Status",
+            "default": "not_evaluable"
+          },
+          "closure_reason": {
+            "type": "string",
+            "title": "Closure Reason",
+            "default": ""
+          },
+          "closing_penalty": {
+            "type": "boolean",
+            "title": "Closing Penalty",
+            "default": false
+          },
+          "resolution_status": {
+            "type": "string",
+            "enum": [
+              "confirmed_resolved",
+              "agent_reported",
+              "partially_resolved",
+              "pending",
+              "unresolved",
+              "not_evaluable"
+            ],
+            "title": "Resolution Status",
+            "default": "not_evaluable"
+          },
+          "confirmed_resolved": {
+            "type": "boolean",
+            "title": "Confirmed Resolved",
+            "default": false
+          },
+          "needs_total": {
+            "type": "integer",
+            "title": "Needs Total",
+            "default": 0
+          },
+          "open_needs_count": {
+            "type": "integer",
+            "title": "Open Needs Count",
+            "default": 0
+          },
+          "open_need_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Open Need Ids"
+          },
+          "needs_summary": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Needs Summary"
+          },
+          "ownership": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Ownership"
+          },
+          "handover_assessment": {
+            "$ref": "#/components/schemas/HandoverAssessmentPayload"
+          },
+          "evidence_refs": {
+            "items": {
+              "$ref": "#/components/schemas/CoachingEvidenceRefPayload"
+            },
+            "type": "array",
+            "title": "Evidence Refs"
+          },
+          "what_is_missing": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "What Is Missing"
+          },
+          "llm_enrichment": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Llm Enrichment"
+          }
+        },
+        "type": "object",
+        "title": "CallClosureResult",
+        "description": "Typed output from the `call_closure` analyzer (PR 07)."
+      },
       "CallListResponse": {
         "properties": {
           "calls": {
@@ -5378,6 +5538,165 @@
         "title": "ComplianceRiskResult",
         "description": "Output from the `compliance_risk` analyzer."
       },
+      "ControlDimensionPayload": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "passed",
+              "failed",
+              "not_applicable",
+              "not_evaluable"
+            ],
+            "title": "Status"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          },
+          "countercheck_applied": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Countercheck Applied"
+          },
+          "turn_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Turn Ids"
+          },
+          "evidence_refs": {
+            "items": {
+              "$ref": "#/components/schemas/CoachingEvidenceRefPayload"
+            },
+            "type": "array",
+            "title": "Evidence Refs"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status",
+          "reason"
+        ],
+        "title": "ControlDimensionPayload",
+        "description": "Evaluated status, countercheck marker, and turn evidence for one control dimension."
+      },
+      "ConversationControlResult": {
+        "properties": {
+          "method_version": {
+            "type": "string",
+            "title": "Method Version",
+            "default": "conversation_control_v1"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "evaluated",
+              "partial",
+              "not_evaluable"
+            ],
+            "title": "Status",
+            "default": "not_evaluable"
+          },
+          "transcript_completeness": {
+            "type": "string",
+            "enum": [
+              "complete",
+              "missing_opening",
+              "partial_history"
+            ],
+            "title": "Transcript Completeness",
+            "default": "complete"
+          },
+          "ending_type": {
+            "type": "string",
+            "title": "Ending Type",
+            "default": "normal"
+          },
+          "has_verified_agent": {
+            "type": "boolean",
+            "title": "Has Verified Agent",
+            "default": false
+          },
+          "needs": {
+            "items": {
+              "$ref": "#/components/schemas/TrackedNeedPayload"
+            },
+            "type": "array",
+            "title": "Needs"
+          },
+          "needs_count": {
+            "type": "integer",
+            "title": "Needs Count",
+            "default": 0
+          },
+          "open_needs_count": {
+            "type": "integer",
+            "title": "Open Needs Count",
+            "default": 0
+          },
+          "returned_to_earlier_phase": {
+            "type": "boolean",
+            "title": "Returned To Earlier Phase",
+            "default": false
+          },
+          "phase_timeline": {
+            "items": {
+              "$ref": "#/components/schemas/PhaseTransitionPayload"
+            },
+            "type": "array",
+            "title": "Phase Timeline"
+          },
+          "repeated_question_review": {
+            "type": "boolean",
+            "title": "Repeated Question Review",
+            "default": false
+          },
+          "progression_evidence": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Progression Evidence"
+          },
+          "dimensions": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ControlDimensionPayload"
+            },
+            "type": "object",
+            "title": "Dimensions"
+          },
+          "what_is_missing": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "What Is Missing"
+          },
+          "llm_enrichment": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Llm Enrichment"
+          }
+        },
+        "type": "object",
+        "title": "ConversationControlResult",
+        "description": "Typed output from the `conversation_control` analyzer (PR 07)."
+      },
       "CustomerEffortResult": {
         "properties": {
           "overall_ces": {
@@ -5824,6 +6143,51 @@
         "type": "object",
         "title": "HTTPValidationError"
       },
+      "HandoverAssessmentPayload": {
+        "properties": {
+          "applicable": {
+            "type": "boolean",
+            "title": "Applicable",
+            "default": false
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "passed",
+              "failed",
+              "not_applicable",
+              "not_evaluable"
+            ],
+            "title": "Status",
+            "default": "not_applicable"
+          },
+          "warm_handover": {
+            "type": "boolean",
+            "title": "Warm Handover",
+            "default": false
+          },
+          "context_transferred": {
+            "type": "boolean",
+            "title": "Context Transferred",
+            "default": false
+          },
+          "customer_informed": {
+            "type": "boolean",
+            "title": "Customer Informed",
+            "default": false
+          },
+          "evidence_refs": {
+            "items": {
+              "$ref": "#/components/schemas/CoachingEvidenceRefPayload"
+            },
+            "type": "array",
+            "title": "Evidence Refs"
+          }
+        },
+        "type": "object",
+        "title": "HandoverAssessmentPayload",
+        "description": "Separate handover quality assessment for transferred calls (PR 07)."
+      },
       "HotTopicsRequest": {
         "properties": {
           "reanalyze": {
@@ -6265,6 +6629,63 @@
         ],
         "title": "PartialPipelineRequest",
         "description": "Incremental / partial analysis (streaming-friendly local path)."
+      },
+      "PhaseTransitionPayload": {
+        "properties": {
+          "turn_id": {
+            "type": "string",
+            "title": "Turn Id"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "agent",
+              "customer",
+              "unknown"
+            ],
+            "title": "Role",
+            "default": "unknown"
+          },
+          "phase": {
+            "type": "string",
+            "title": "Phase"
+          },
+          "previous_phase": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous Phase"
+          },
+          "returned_to_earlier_phase": {
+            "type": "boolean",
+            "title": "Returned To Earlier Phase",
+            "default": false
+          },
+          "need_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Need Ids"
+          },
+          "event": {
+            "type": "string",
+            "title": "Event",
+            "default": "utterance"
+          }
+        },
+        "type": "object",
+        "required": [
+          "turn_id",
+          "phase"
+        ],
+        "title": "PhaseTransitionPayload",
+        "description": "Ordered conversation phase step allowing controlled backtracking (PR 07)."
       },
       "PipelineCompareRequest": {
         "properties": {
@@ -7966,6 +8387,133 @@
           "timestamp"
         ],
         "title": "SemanticSearchResponse"
+      },
+      "TrackedNeedPayload": {
+        "properties": {
+          "need_id": {
+            "type": "string",
+            "title": "Need Id"
+          },
+          "topic_key": {
+            "type": "string",
+            "title": "Topic Key"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "opening_turn": {
+            "type": "string",
+            "title": "Opening Turn"
+          },
+          "affected_turns": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Affected Turns"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status",
+            "default": "unresolved"
+          },
+          "action_taken": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Action Taken"
+          },
+          "action_turns": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Action Turns"
+          },
+          "owner": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner"
+          },
+          "contact_channel": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Contact Channel"
+          },
+          "timeframe": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timeframe"
+          },
+          "remaining_obstacle": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Remaining Obstacle"
+          },
+          "evidence_refs": {
+            "items": {
+              "$ref": "#/components/schemas/CoachingEvidenceRefPayload"
+            },
+            "type": "array",
+            "title": "Evidence Refs"
+          }
+        },
+        "type": "object",
+        "required": [
+          "need_id",
+          "topic_key",
+          "opening_turn"
+        ],
+        "title": "TrackedNeedPayload",
+        "description": "Per-need tracking entry with local ID and evidence anchor (PR 07)."
       },
       "TrajectoryResult": {
         "properties": {

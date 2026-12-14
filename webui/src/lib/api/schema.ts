@@ -1533,6 +1533,8 @@ export interface components {
             /** Empathy */
             empathy?: components["schemas"]["EmpathyResult"] | components["schemas"]["UnavailableResult"] | null;
             resolution_probability?: components["schemas"]["ResolutionProbabilityResult"] | null;
+            conversation_control?: components["schemas"]["ConversationControlResult"] | null;
+            call_closure?: components["schemas"]["CallClosureResult"] | null;
             multi_turn_journey?: components["schemas"]["MultiTurnJourneyResult"] | null;
             upsell_opportunity?: components["schemas"]["UpsellResult"] | null;
             dialect_sensitivity?: components["schemas"]["DialectSensitivityResult"] | null;
@@ -1975,6 +1977,95 @@ export interface components {
             /** Expected Revision */
             expected_revision?: number | null;
         };
+        /**
+         * CallClosureResult
+         * @description Typed output from the `call_closure` analyzer (PR 07).
+         */
+        CallClosureResult: {
+            /**
+             * Method Version
+             * @default call_closure_v1
+             */
+            method_version: string;
+            /**
+             * Status
+             * @default not_evaluable
+             * @enum {string}
+             */
+            status: "evaluated" | "partial" | "not_evaluable";
+            /**
+             * Transcript Completeness
+             * @default complete
+             * @enum {string}
+             */
+            transcript_completeness: "complete" | "missing_opening" | "partial_history";
+            /**
+             * Ending Type
+             * @default normal
+             */
+            ending_type: string;
+            /**
+             * Normal Closing Status
+             * @default not_evaluable
+             * @enum {string}
+             */
+            normal_closing_status: "passed" | "failed" | "not_applicable" | "not_evaluable";
+            /**
+             * Closure Status
+             * @default not_evaluable
+             */
+            closure_status: string;
+            /**
+             * Closure Reason
+             * @default
+             */
+            closure_reason: string;
+            /**
+             * Closing Penalty
+             * @default false
+             */
+            closing_penalty: boolean;
+            /**
+             * Resolution Status
+             * @default not_evaluable
+             * @enum {string}
+             */
+            resolution_status: "confirmed_resolved" | "agent_reported" | "partially_resolved" | "pending" | "unresolved" | "not_evaluable";
+            /**
+             * Confirmed Resolved
+             * @default false
+             */
+            confirmed_resolved: boolean;
+            /**
+             * Needs Total
+             * @default 0
+             */
+            needs_total: number;
+            /**
+             * Open Needs Count
+             * @default 0
+             */
+            open_needs_count: number;
+            /** Open Need Ids */
+            open_need_ids?: string[];
+            /** Needs Summary */
+            needs_summary?: {
+                [key: string]: unknown;
+            }[];
+            /** Ownership */
+            ownership?: {
+                [key: string]: unknown;
+            };
+            handover_assessment?: components["schemas"]["HandoverAssessmentPayload"];
+            /** Evidence Refs */
+            evidence_refs?: components["schemas"]["CoachingEvidenceRefPayload"][];
+            /** What Is Missing */
+            what_is_missing?: string[];
+            /** Llm Enrichment */
+            llm_enrichment?: {
+                [key: string]: unknown;
+            } | null;
+        };
         /** CallListResponse */
         CallListResponse: {
             /** Calls */
@@ -2304,6 +2395,94 @@ export interface components {
             recommendation?: string | null;
         };
         /**
+         * ControlDimensionPayload
+         * @description Evaluated status, countercheck marker, and turn evidence for one control dimension.
+         */
+        ControlDimensionPayload: {
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "passed" | "failed" | "not_applicable" | "not_evaluable";
+            /** Reason */
+            reason: string;
+            /** Countercheck Applied */
+            countercheck_applied?: string | null;
+            /** Turn Ids */
+            turn_ids?: string[];
+            /** Evidence Refs */
+            evidence_refs?: components["schemas"]["CoachingEvidenceRefPayload"][];
+        };
+        /**
+         * ConversationControlResult
+         * @description Typed output from the `conversation_control` analyzer (PR 07).
+         */
+        ConversationControlResult: {
+            /**
+             * Method Version
+             * @default conversation_control_v1
+             */
+            method_version: string;
+            /**
+             * Status
+             * @default not_evaluable
+             * @enum {string}
+             */
+            status: "evaluated" | "partial" | "not_evaluable";
+            /**
+             * Transcript Completeness
+             * @default complete
+             * @enum {string}
+             */
+            transcript_completeness: "complete" | "missing_opening" | "partial_history";
+            /**
+             * Ending Type
+             * @default normal
+             */
+            ending_type: string;
+            /**
+             * Has Verified Agent
+             * @default false
+             */
+            has_verified_agent: boolean;
+            /** Needs */
+            needs?: components["schemas"]["TrackedNeedPayload"][];
+            /**
+             * Needs Count
+             * @default 0
+             */
+            needs_count: number;
+            /**
+             * Open Needs Count
+             * @default 0
+             */
+            open_needs_count: number;
+            /**
+             * Returned To Earlier Phase
+             * @default false
+             */
+            returned_to_earlier_phase: boolean;
+            /** Phase Timeline */
+            phase_timeline?: components["schemas"]["PhaseTransitionPayload"][];
+            /**
+             * Repeated Question Review
+             * @default false
+             */
+            repeated_question_review: boolean;
+            /** Progression Evidence */
+            progression_evidence?: string[];
+            /** Dimensions */
+            dimensions?: {
+                [key: string]: components["schemas"]["ControlDimensionPayload"];
+            };
+            /** What Is Missing */
+            what_is_missing?: string[];
+            /** Llm Enrichment */
+            llm_enrichment?: {
+                [key: string]: unknown;
+            } | null;
+        };
+        /**
          * CustomerEffortResult
          * @description Output from the `customer_effort` analyzer.
          */
@@ -2555,6 +2734,40 @@ export interface components {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
         };
+        /**
+         * HandoverAssessmentPayload
+         * @description Separate handover quality assessment for transferred calls (PR 07).
+         */
+        HandoverAssessmentPayload: {
+            /**
+             * Applicable
+             * @default false
+             */
+            applicable: boolean;
+            /**
+             * Status
+             * @default not_applicable
+             * @enum {string}
+             */
+            status: "passed" | "failed" | "not_applicable" | "not_evaluable";
+            /**
+             * Warm Handover
+             * @default false
+             */
+            warm_handover: boolean;
+            /**
+             * Context Transferred
+             * @default false
+             */
+            context_transferred: boolean;
+            /**
+             * Customer Informed
+             * @default false
+             */
+            customer_informed: boolean;
+            /** Evidence Refs */
+            evidence_refs?: components["schemas"]["CoachingEvidenceRefPayload"][];
+        };
         /** HotTopicsRequest */
         HotTopicsRequest: {
             /**
@@ -2769,6 +2982,36 @@ export interface components {
             original_filename?: string | null;
             /** Call Id */
             call_id?: string | null;
+        };
+        /**
+         * PhaseTransitionPayload
+         * @description Ordered conversation phase step allowing controlled backtracking (PR 07).
+         */
+        PhaseTransitionPayload: {
+            /** Turn Id */
+            turn_id: string;
+            /**
+             * Role
+             * @default unknown
+             * @enum {string}
+             */
+            role: "agent" | "customer" | "unknown";
+            /** Phase */
+            phase: string;
+            /** Previous Phase */
+            previous_phase?: string | null;
+            /**
+             * Returned To Earlier Phase
+             * @default false
+             */
+            returned_to_earlier_phase: boolean;
+            /** Need Ids */
+            need_ids?: string[];
+            /**
+             * Event
+             * @default utterance
+             */
+            event: string;
         };
         /**
          * PipelineCompareRequest
@@ -3633,6 +3876,43 @@ export interface components {
             };
             /** Timestamp */
             timestamp: string;
+        };
+        /**
+         * TrackedNeedPayload
+         * @description Per-need tracking entry with local ID and evidence anchor (PR 07).
+         */
+        TrackedNeedPayload: {
+            /** Need Id */
+            need_id: string;
+            /** Topic Key */
+            topic_key: string;
+            /** Summary */
+            summary?: string | null;
+            /** Label */
+            label?: string | null;
+            /** Opening Turn */
+            opening_turn: string;
+            /** Affected Turns */
+            affected_turns?: string[];
+            /**
+             * Status
+             * @default unresolved
+             */
+            status: string;
+            /** Action Taken */
+            action_taken?: string | null;
+            /** Action Turns */
+            action_turns?: string[];
+            /** Owner */
+            owner?: boolean | null;
+            /** Contact Channel */
+            contact_channel?: string | null;
+            /** Timeframe */
+            timeframe?: boolean | null;
+            /** Remaining Obstacle */
+            remaining_obstacle?: string | null;
+            /** Evidence Refs */
+            evidence_refs?: components["schemas"]["CoachingEvidenceRefPayload"][];
         };
         /**
          * TrajectoryResult

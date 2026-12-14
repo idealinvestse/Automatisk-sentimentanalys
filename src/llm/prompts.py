@@ -80,6 +80,16 @@ TASK_INSTRUCTIONS: dict[str, str] = {
     "agent_assessment": "Mät empati i handling med lokala metrics som stöd. Ge konkreta coachråd med turn_id och exakt citat.",
     "agent_assessment_detailed": "HYBRID: Utgå från lokal agent_performance. Varje objekt i specific_coaching_recommendations måste ha category, priority, observation, verifierbara evidence_refs (eller reviewed_range vid frånvaro), alternative, potential_impact, exercise och follow_up_metric.",
     "actionable_summary": "Gör rekommendationerna konkreta för nästa coachmöte och ange verifierat underlag utan påhittade citat.",
+    "conversation_control": (
+        "OPT-IN HYBRID: Utgå från lokal conversation_control. Fyll endast fältet "
+        "`conversation_control_enrichment` med dimension_notes och verifierbara evidence_refs "
+        "(turn_id, role, ordagrant citat). Dölj aldrig en lokalt flaggad upprepning."
+    ),
+    "call_closure": (
+        "OPT-IN HYBRID: Utgå från lokal call_closure. Fyll endast fältet "
+        "`call_closure_enrichment` med summary_note och eventuella förslag utan att "
+        "markera olösta behov, överlämning eller delhistorik som bekräftat löst."
+    ),
 }
 
 
@@ -126,6 +136,66 @@ def build_user_prompt(
     base += "\n\n" + FEW_SHOT_EXAMPLES.strip()
 
     return base
+
+
+def build_holistic_control_context(local_results: dict[str, Any] | None) -> dict[str, Any]:
+    """Build strictly quote-free, PII-safe summary of control/closure signals for holistic prompts."""
+    if not isinstance(local_results, dict):
+        return {}
+
+    ctx: dict[str, Any] = {}
+    ctrl = local_results.get("conversation_control")
+    if isinstance(ctrl, dict):
+        raw_dims = ctrl.get("dimensions")
+        dims: dict[str, Any] = raw_dims if isinstance(raw_dims, dict) else {}
+        raw_needs = ctrl.get("needs")
+        needs: list[Any] = raw_needs if isinstance(raw_needs, list) else []
+        ctx["conversation_control"] = {
+            "status": ctrl.get("status"),
+            "transcript_completeness": ctrl.get("transcript_completeness"),
+            "ending_type": ctrl.get("ending_type"),
+            "has_verified_agent": ctrl.get("has_verified_agent"),
+            "needs_count": ctrl.get("needs_count"),
+            "open_needs_count": ctrl.get("open_needs_count"),
+            "returned_to_earlier_phase": ctrl.get("returned_to_earlier_phase"),
+            "repeated_question_review": ctrl.get("repeated_question_review"),
+            "progression_evidence": list(ctrl.get("progression_evidence") or []),
+            "needs_status": [
+                {
+                    "need_id": n.get("need_id"),
+                    "topic_key": n.get("topic_key"),
+                    "opening_turn": n.get("opening_turn"),
+                    "status": n.get("status"),
+                    "has_owner": bool(n.get("owner")),
+                    "has_timeframe": bool(n.get("timeframe")),
+                }
+                for n in needs
+                if isinstance(n, dict)
+            ],
+            "dimension_statuses": {
+                str(k): v.get("status") for k, v in dims.items() if isinstance(v, dict)
+            },
+        }
+
+    clos = local_results.get("call_closure")
+    if isinstance(clos, dict):
+        raw_handover = clos.get("handover_assessment")
+        handover: dict[str, Any] = raw_handover if isinstance(raw_handover, dict) else {}
+        ctx["call_closure"] = {
+            "status": clos.get("status"),
+            "transcript_completeness": clos.get("transcript_completeness"),
+            "ending_type": clos.get("ending_type"),
+            "normal_closing_status": clos.get("normal_closing_status"),
+            "closure_status": clos.get("closure_status"),
+            "closure_reason": clos.get("closure_reason"),
+            "resolution_status": clos.get("resolution_status"),
+            "confirmed_resolved": clos.get("confirmed_resolved"),
+            "open_needs_count": clos.get("open_needs_count"),
+            "open_need_ids": list(clos.get("open_need_ids") or []),
+            "handover_status": handover.get("status"),
+        }
+
+    return ctx
 
 
 def get_system_prompt() -> str:

@@ -22,6 +22,8 @@ from src.agent_performance import (  # noqa: E402
     compute_call_agent_performance,
 )
 from src.analysis.active_listening import ActiveListeningBehaviorAnalyzer  # noqa: E402
+from src.analysis.call_closure import CallClosureAnalyzer  # noqa: E402
+from src.analysis.conversation_control import ConversationControlAnalyzer  # noqa: E402
 from src.analysis.deep_path import unavailable_payload  # noqa: E402
 from src.analysis.resolution_probability import ResolutionProbabilityPredictor  # noqa: E402
 from src.api.call_store import CallStore  # noqa: E402
@@ -608,11 +610,73 @@ def _evaluate_dialogue_or_llm_case(case: dict[str, Any], *, group: str) -> dict[
         if perf.agent.empathy_score is not None or qa_emp.get("passed") is True or leaked_span:
             gaps.append("word_level_agent_evidence_filter_failed")
     elif case_id in {"K19", "K20", "K21", "K22"}:
-        gaps.append("phase2_new_feature_not_implemented_yet")
+        ctrl = ConversationControlAnalyzer().analyze(
+            AnalysisContext(
+                segments=seg_objs,
+                results={
+                    "role": {"roles": role_map},
+                    "sentiment": sentiments,
+                    "active_listening": listening,
+                },
+            )
+        )
+        clos = CallClosureAnalyzer().analyze(
+            AnalysisContext(
+                segments=seg_objs,
+                results={
+                    "role": {"roles": role_map},
+                    "sentiment": sentiments,
+                    "conversation_control": ctrl,
+                },
+            )
+        )
+        if case_id == "K19":
+            if (
+                ctrl.get("needs_count") != expect["needs"]
+                or clos.get("resolution_status") != expect["resolution"]
+                or clos.get("open_needs_count") != expect["open_needs"]
+                or ctrl.get("open_needs_count") != expect["open_needs"]
+            ):
+                gaps.append("k19_multi_need_closure_mismatch")
+        elif case_id == "K20":
+            handover_status = (clos.get("handover_assessment") or {}).get("status")
+            if (
+                clos.get("ending_type") != expect["ending"]
+                or clos.get("normal_closing_status") != expect["normal_closing"]
+                or clos.get("confirmed_resolved") is not expect["confirmed_resolved"]
+                or handover_status != "passed"
+            ):
+                gaps.append("k20_handover_closure_mismatch")
+        elif case_id == "K21":
+            if (
+                clos.get("resolution_status") != expect["resolution"]
+                or clos.get("normal_closing_status") != expect["closing"]
+                or clos.get("confirmed_resolved") is not True
+            ):
+                gaps.append("k21_confirmed_closure_mismatch")
+        elif case_id == "K22" and (
+            ctrl.get("repeated_question_review") is not expect["repeated_question_review"]
+            or ctrl.get("progression_evidence") != expect["progression_evidence"]
+        ):
+            gaps.append("k22_repeated_question_loop_mismatch")
 
-    status = "not_implemented_yet" if case_id in {"K19", "K20", "K21", "K22"} else "gap_open"
-    if not gaps:
-        status = "pass"
+        observed_ctrl_clos = {
+            "control_needs_count": ctrl.get("needs_count"),
+            "control_open_needs_count": ctrl.get("open_needs_count"),
+            "control_repeated_question_review": ctrl.get("repeated_question_review"),
+            "control_progression_evidence": list(ctrl.get("progression_evidence") or []),
+            "closure_resolution_status": clos.get("resolution_status"),
+            "closure_normal_closing_status": clos.get("normal_closing_status"),
+            "closure_confirmed_resolved": clos.get("confirmed_resolved"),
+            "closure_handover_status": (clos.get("handover_assessment") or {}).get("status"),
+        }
+    else:
+        observed_ctrl_clos = {}
+
+    if case_id not in {"K19", "K20", "K21", "K22"}:
+        observed_ctrl_clos = {}
+
+    status = "pass" if not gaps else "gap_open"
 
     return {
         "id": case_id,
@@ -645,6 +709,7 @@ def _evaluate_dialogue_or_llm_case(case: dict[str, Any], *, group: str) -> dict[
             "active_listening_score": listening.get("listening_score"),
             "active_listening_tips_count": len(listening.get("tips") or []),
             "compliance_flag_count": len(perf.agent.compliance_flags),
+            **observed_ctrl_clos,
         },
     }
 

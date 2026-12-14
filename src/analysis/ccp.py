@@ -157,7 +157,12 @@ def select_analyzers_runtime(
 
     # Short calls: keep core + aspect only
     if segment_count < 4:
-        keep = set(CORE_LOCAL) | {"aspect", "customer_effort"}
+        keep = set(CORE_LOCAL) | {
+            "aspect",
+            "customer_effort",
+            "conversation_control",
+            "call_closure",
+        }
         selected = [a for a in selected if a in keep]
         return selected
 

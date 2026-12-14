@@ -51,6 +51,7 @@ test-api:  ## Run API tests with coverage (≥90% on src/api)
 		tests/test_api.py \
 		tests/test_agent_history_api.py \
 		tests/test_coaching_v2.py \
+		tests/test_conversation_control_closure.py \
 		tests/test_api_coverage.py \
 		tests/test_api_services.py \
 		tests/test_api_security.py \

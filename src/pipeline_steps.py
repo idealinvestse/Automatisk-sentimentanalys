@@ -330,6 +330,17 @@ def _resolve_mistral_compat_client(
     return resolved.client, model
 
 
+def _holistic_tasks_for_results(
+    base_tasks: list[str],
+    results: dict[str, Any],
+) -> list[str] | None:
+    """Append opt-in holistic enrichment tasks only when matching local analyzers ran."""
+    extras = [name for name in ("conversation_control", "call_closure") if name in results]
+    if not extras:
+        return None
+    return [*base_tasks, *extras]
+
+
 def run_mistral_holistic(
     segments: list[Segment] | list[dict[str, Any]],
     results: dict[str, Any],
@@ -351,11 +362,18 @@ def run_mistral_holistic(
             max_tokens=8192 if provider == "lmstudio" else 4096,
             api_key=ctx.llm_api_key,
         )
+        extra_kw: dict[str, Any] = {}
+        holistic_tasks = _holistic_tasks_for_results(
+            ConversationMistralAnalyzer.SUPPORTED_TASKS, results
+        )
+        if holistic_tasks is not None:
+            extra_kw["tasks"] = holistic_tasks
         llm_out = mistral.analyze_full_conversation(
             segments=seg_dicts,
             role_map=role_map if isinstance(role_map, dict) else {},
             local_results=results,
             profile_name=ctx.profile,
+            **extra_kw,
         )
         if llm_out.get("fallback"):
             llm_out["meta"] = llm_out.get("meta", {})
@@ -522,12 +540,17 @@ def run_groq_holistic(
             api_key=ctx.llm_api_key,
             groq_eu_residency=ctx.groq_eu_residency,
         )
+        extra_kw: dict[str, Any] = {}
+        holistic_tasks = _holistic_tasks_for_results(GroqAnalyzer.SUPPORTED_TASKS, results)
+        if holistic_tasks is not None:
+            extra_kw["tasks"] = holistic_tasks
         llm_out = groq_analyzer.analyze_full_conversation(
             segments=seg_dicts,
             role_map=role_map if isinstance(role_map, dict) else {},
             local_results=results,
             profile_name=ctx.profile,
             anonymize_before_llm=pii_redacted,
+            **extra_kw,
         )
         if llm_out.get("fallback"):
             llm_out["meta"] = llm_out.get("meta", {})
@@ -671,8 +694,16 @@ def _run_fas4_enrichment_body(
                     llm_result.get("meta", {}).get("cached"),
                 )
                 from .analysis.provenance import apply_llm_overrides_with_provenance
+                from .core.conversation_control import reconcile_control_and_closure_with_llm
 
                 apply_llm_overrides_with_provenance(results, llm_result)
+                reconcile_control_and_closure_with_llm(
+                    results,
+                    llm_result,
+                    segments=segments or [],
+                    role_map=role_map if isinstance(role_map, dict) else None,
+                    profile_name=ctx.profile,
+                )
 
     llm_assess = (results.get("llm") or {}).get("agent_assessment")
     if llm_assess and isinstance(llm_assess, dict) and llm_assess.get("empathy_score") is not None:
@@ -734,6 +765,16 @@ def _run_fas4_enrichment_body(
                 "agent_assessment": results.get("agent_assessment"),
                 "sentiment": results.get("sentiment"),
                 "llm": results.get("llm"),
+                **(
+                    {"conversation_control": results["conversation_control"]}
+                    if isinstance(results.get("conversation_control"), dict)
+                    else {}
+                ),
+                **(
+                    {"call_closure": results["call_closure"]}
+                    if isinstance(results.get("call_closure"), dict)
+                    else {}
+                ),
             },
             profile_name=ctx.profile,
             use_llm=use_llm_qa,

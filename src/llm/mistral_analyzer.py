@@ -60,7 +60,12 @@ from typing import Any
 from ..core.models import Segment
 from .openrouter_client import OpenRouterClient
 from .pii_redactor import redact_segments
-from .prompts import PROMPT_VERSION, build_user_prompt, get_system_prompt
+from .prompts import (
+    PROMPT_VERSION,
+    build_holistic_control_context,
+    build_user_prompt,
+    get_system_prompt,
+)
 from .response_validation import VALIDATION_METHOD_VERSION, validate_call_llm_response
 from .schemas import LLM_OUTPUT_JSON_SCHEMA, CallLLMOutput
 from .transcript_utils import build_role_labeled_transcript, make_transcript_hash
@@ -87,6 +92,7 @@ class ConversationMistralAnalyzer:
         "agent_assessment_detailed",  # Fas 4.1.2: richer coaching recs + evidence (uses same AgentAssessment schema)
         "emotion_trajectory",
     ]
+    OPTIONAL_COACHING_TASKS: tuple[str, ...] = ("conversation_control", "call_closure")
 
     def __init__(
         self,
@@ -132,8 +138,11 @@ class ConversationMistralAnalyzer:
         if not segments:
             return {"error": "no_segments", "fallback": True}
 
-        tasks = tasks or self.SUPPORTED_TASKS
-        tasks = [t for t in tasks if t in self.SUPPORTED_TASKS]
+        allowed_tasks = set(self.SUPPORTED_TASKS) | set(self.OPTIONAL_COACHING_TASKS)
+        tasks = list(tasks) if tasks is not None else list(self.SUPPORTED_TASKS)
+        tasks = [t for t in tasks if t in allowed_tasks]
+        opt_tasks = sorted(t for t in tasks if t in self.OPTIONAL_COACHING_TASKS)
+        prompt_ver = f"{PROMPT_VERSION}+opt:{','.join(opt_tasks)}" if opt_tasks else PROMPT_VERSION
 
         segments_for_llm: list[dict[str, Any]] | list[Segment]
         # Optional PII redaction before any external LLM call (Fas 3.4 follow-up)
@@ -158,10 +167,10 @@ class ConversationMistralAnalyzer:
         )  # simple heuristic: if list identity changed or content redacted
 
         transcript = _build_role_labeled_transcript(segments_for_llm, role_map)
-        transcript_hash = _make_transcript_hash(transcript, role_map, prompt_version=PROMPT_VERSION)
+        transcript_hash = _make_transcript_hash(transcript, role_map, prompt_version=prompt_ver)
 
         # Lightweight local context (do not send huge objects)
-        local_ctx = {}
+        local_ctx: dict[str, Any] = {}
         if local_results:
             # Only forward small, high-value signals
             local_ctx = {
@@ -178,6 +187,7 @@ class ConversationMistralAnalyzer:
                 "agent_performance_local": local_results.get("agent_performance")
                 or local_results.get("agent_assessment_local"),
             }
+            local_ctx.update(build_holistic_control_context(local_results))
 
         local_ctx_str = (
             json.dumps(local_ctx, ensure_ascii=False, indent=2)

@@ -459,15 +459,13 @@ def test_timeseries_and_assignment_cases_loader() -> None:
 def test_baseline_report_is_privacy_safe(tmp_path) -> None:
     report = build_baseline_report()
     assert report["counts"]["total"] == 22
-    assert report["counts"]["pass"] == 18
+    assert report["counts"]["pass"] == 22
     assert report["counts"]["gap_open"] == 0
-    assert report["counts"]["not_implemented_yet"] == 4
+    assert report["counts"]["not_implemented_yet"] == 0
 
     by_id = {c["id"]: c for c in report["cases"]}
-    for cid in tuple(f"K{i:02d}" for i in range(1, 19)):
+    for cid in tuple(f"K{i:02d}" for i in range(1, 23)):
         assert by_id[cid]["status"] == "pass", f"Expected {cid} to pass: {by_id[cid]}"
-    for cid in ("K19", "K20", "K21", "K22"):
-        assert by_id[cid]["status"] == "not_implemented_yet"
 
     out_path = write_baseline_report(output_path=tmp_path / "baseline.json")
     serialized = out_path.read_text(encoding="utf-8")
@@ -1017,3 +1015,61 @@ def test_pr05_k10_and_k18_chronology_and_server_attribution(tmp_path) -> None:
     hist18 = aggregate_agent_history(store18.iter_all(), agent_id=k18_inp["agent_id"])
     assert hist18["included_call_ids"] == k18["expect"]["included"]
     assert hist18["excluded_individual_call_ids"] == k18["expect"]["individual_excluded"]
+
+
+def test_pr07_k19_to_k22_control_and_closure() -> None:
+    """PR 07 / K19-K22 regression: conversation_control, call_closure, and typed API results."""
+    from src.analysis.call_closure import CallClosureAnalyzer
+    from src.analysis.conversation_control import ConversationControlAnalyzer
+    from src.analysis.registry import resolve_analyzers_for_profile
+    from src.api.schemas.models import build_analyzer_results
+    from src.core.models import AnalysisContext, Segment
+
+    default_cc = resolve_analyzers_for_profile("callcenter")
+    assert "conversation_control" not in default_cc
+    assert "call_closure" not in default_cc
+
+    opt_in_v2 = resolve_analyzers_for_profile("coaching_support_v2")
+    assert "conversation_control" in opt_in_v2
+    assert "call_closure" in opt_in_v2
+
+    def _run_case(cid: str) -> tuple[dict, dict, object]:
+        case = get_case_by_id(cid)
+        segs, rmap = turns_to_segments(case["input"])
+        seg_objs = [Segment.from_dict(s) for s in segs]
+        ctrl = ConversationControlAnalyzer().analyze(
+            AnalysisContext(segments=seg_objs, results={"role": {"roles": rmap}})
+        )
+        clos = CallClosureAnalyzer().analyze(
+            AnalysisContext(
+                segments=seg_objs,
+                results={"role": {"roles": rmap}, "conversation_control": ctrl},
+            )
+        )
+        typed = build_analyzer_results({"conversation_control": ctrl, "call_closure": clos})
+        assert typed.conversation_control is not None
+        assert typed.call_closure is not None
+        return ctrl, clos, typed
+
+    ctrl19, clos19, typed19 = _run_case("K19")
+    assert ctrl19["needs_count"] == 2
+    assert ctrl19["open_needs_count"] == 1
+    assert clos19["resolution_status"] == "partially_resolved"
+    assert clos19["open_needs_count"] == 1
+    assert typed19.call_closure.confirmed_resolved is False
+
+    _, clos20, typed20 = _run_case("K20")
+    assert clos20["ending_type"] == "handover"
+    assert clos20["normal_closing_status"] == "not_applicable"
+    assert clos20["confirmed_resolved"] is False
+    assert typed20.call_closure.handover_assessment.status == "passed"
+
+    _, clos21, typed21 = _run_case("K21")
+    assert clos21["resolution_status"] == "confirmed_resolved"
+    assert clos21["normal_closing_status"] == "passed"
+    assert typed21.call_closure.confirmed_resolved is True
+
+    ctrl22, _, typed22 = _run_case("K22")
+    assert ctrl22["repeated_question_review"] is True
+    assert ctrl22["progression_evidence"] == ["t2", "t3", "t4"]
+    assert typed22.conversation_control.dimensions["progression"].status == "failed"

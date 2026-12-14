@@ -394,6 +394,66 @@ class OverrideProvenance(BaseModel):
     notes: str | None = Field(None, description="Optional diversity / policy notes.")
 
 
+class EnrichmentEvidenceRef(BaseModel):
+    """Permissive evidence ref model for optional holistic enrichments; verified server-side."""
+
+    model_config = ConfigDict(extra="allow")
+
+    turn_id: str | None = None
+    role: str | None = None
+    quote: str | None = None
+
+
+class ConversationControlLLMEnrichment(BaseModel):
+    """Optional holistic LLM enrichment for `conversation_control` (PR 07)."""
+
+    dimension_notes: list[str] = Field(
+        default_factory=list,
+        description="Optional qualitative coaching notes on call steering & progression.",
+    )
+    evidence_refs: list[EnrichmentEvidenceRef] = Field(
+        default_factory=list,
+        description="Turn/quote references checked deterministically by the server.",
+    )
+    suppress_repeated_question_review: bool = Field(
+        False,
+        description="Advisory flag only; deterministic loop guardrails remain authoritative.",
+    )
+
+
+class CallClosureLLMEnrichment(BaseModel):
+    """Optional holistic LLM enrichment for `call_closure` (PR 07)."""
+
+    summary_note: str | None = Field(
+        None,
+        description="Optional qualitative summary of closure or handover quality.",
+    )
+    resolution_status_suggestion: (
+        Literal[
+            "confirmed_resolved",
+            "agent_reported",
+            "partially_resolved",
+            "pending",
+            "unresolved",
+            "not_evaluable",
+        ]
+        | None
+    ) = Field(
+        None,
+        description="Advisory suggestion; cannot override open-need or ending invariants.",
+    )
+    normal_closing_suggestion: (
+        Literal["passed", "failed", "not_applicable", "not_evaluable"] | None
+    ) = Field(
+        None,
+        description="Advisory suggestion; cannot override non-evaluable/handover states.",
+    )
+    evidence_refs: list[EnrichmentEvidenceRef] = Field(
+        default_factory=list,
+        description="Turn/quote references checked deterministically by the server.",
+    )
+
+
 class CallLLMOutput(BaseModel):
     """Top-level structured response from Mistral for a full callcenter conversation.
 
@@ -422,6 +482,14 @@ class CallLLMOutput(BaseModel):
     override_provenance: list[OverrideProvenance] = Field(
         default_factory=list,
         description="Audit trail of local→LLM supersessions (populated by pipeline merge).",
+    )
+    conversation_control_enrichment: ConversationControlLLMEnrichment | None = Field(
+        None,
+        description="Optional opt-in enrichment for conversation_control (PR 07).",
+    )
+    call_closure_enrichment: CallClosureLLMEnrichment | None = Field(
+        None,
+        description="Optional opt-in enrichment for call_closure (PR 07).",
     )
 
     meta: dict[str, Any] = Field(

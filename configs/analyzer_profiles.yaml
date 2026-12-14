@@ -30,6 +30,8 @@ callcenter:
     - upsell_opportunity
     - spoken_normalizer
     - dialect_sensitivity
+    - conversation_control
+    - call_closure
   disabled: []
 
 call:
@@ -111,6 +113,26 @@ support:
     - insights
     - actionable_coaching
     - root_cause
+    - conversation_control
+    - call_closure
+
+coaching_support_v2:
+  default_selected:
+    - sentiment
+    - intent
+    - role
+    - customer_effort
+    - active_listening
+    - aspect
+    - resolution_probability
+    - conversation_control
+    - call_closure
+  optional:
+    - empathy
+    - insights
+    - actionable_coaching
+    - root_cause
+  disabled: []
 
 default:
   default_selected: null  # null = run all registered analyzers (backward compatible)

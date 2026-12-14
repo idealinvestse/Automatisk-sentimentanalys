@@ -397,6 +397,8 @@ Note: `analyzer_results.resolution_probability` sets `resolution_probability: nu
 
 Note: `analyzer_results.coaching_v2` (`CoachingV2Result`) separates server-verified LLM recommendations (`verified_llm_recommendations` with verified turn/quote anchors or `reviewed_range` + `review_status`/`source`), factual rule observations (`local_observations`), verified-evidence strengths (`strengths`), conflicting signals (`conflicting_signals`), and explicit limitations (`limitations`) — ensuring unavailable `actionable_coaching` never hides verified LLM recommendations and legacy unverified reports are never promoted as verified.
 
+Note: With the opt-in profile `coaching_support_v2` (or explicit `selected_analyzers`), `analyzer_results.conversation_control` (`ConversationControlResult`) and `analyzer_results.call_closure` (`CallClosureResult`) expose per-need IDs (`need_1`..`need_k`), ordered phase backtracking (`phase_timeline`), repeated-question review (`repeated_question_review`), counterchecked 7-dimension assessments, multi-need resolution state (`partially_resolved` vs `confirmed_resolved`), separate handover evaluation, and deterministically guardrailed holistic enrichment (`llm_enrichment`). Default `callcenter`/`support` profiles omit these keys.
+
 ---
 
 ### Alerts
